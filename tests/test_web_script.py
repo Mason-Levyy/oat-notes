@@ -71,3 +71,47 @@ const results = [
 console.log(results.every(Boolean) ? "ok" : "fail " + results.join(","));
 """
     assert run_node(source).strip() == "ok"
+
+
+PAGE = """
+const nodes = {};
+const $ = (id) => nodes[id] || (nodes[id] = { style: {} });
+const asked = [], posted = [];
+let answer = false;
+const window = { confirm: (text) => { asked.push(text); return answer; } };
+const post = (path) => { posted.push(path); return { then: () => {}, catch: () => {} }; };
+const applyOrShowError = () => {};
+const document = { body: {} };
+"""
+
+
+def handler_source(button: str) -> str:
+    match = re.search(rf'\n\$\("{button}"\)\.onclick = .*?\n}};\n', SCRIPT, re.DOTALL)
+    assert match, button
+    return match.group(0)
+
+
+@node
+def test_giving_up_is_offered_after_a_failed_save_and_asks_first():
+    source = PAGE + function_source("showSaveFailure") + handler_source("give-up-btn") + """
+showSaveFailure(false);
+const before = $("give-up-btn").hidden;
+showSaveFailure(true);
+const after = $("give-up-btn").hidden;
+$("give-up-btn").onclick();
+const refused = posted.length;
+answer = true;
+$("give-up-btn").onclick();
+console.log(JSON.stringify([before, after, refused, posted]));
+"""
+    assert run_node(source).strip() == '[true,false,0,["/api/give_up_save"]]'
+
+
+@node
+def test_off_says_unsaved_guest_names_are_dropped_and_can_be_cancelled():
+    source = PAGE + function_source("meetingUnfinished") + handler_source("quit-btn") + """
+const state = { pending_backfill: ["Guest 1"] };
+$("quit-btn").onclick();
+console.log(JSON.stringify([posted, /names/.test(asked[0])]));
+"""
+    assert run_node(source).strip() == "[[],true]"

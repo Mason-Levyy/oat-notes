@@ -4,10 +4,13 @@ transcript lines and notes."""
 from __future__ import annotations
 
 import logging
+import threading
 from typing import TYPE_CHECKING
 
 from ..attribution import Speaker
-from ..session import Session, SessionOptions
+from ..line_feed import LineFeed
+from ..log import error_kind
+from ..session import MicrophoneError, Session, SessionOptions
 from .bridge import SessionBridge
 from .requests import (
     Body,
@@ -30,6 +33,12 @@ if TYPE_CHECKING:
     from ..speaker_store import SpeakerStore
 
 log = logging.getLogger(__name__)
+
+QUIT_SAVE_LIMIT_SECONDS = 180.0
+MICROPHONE_FAILED = (
+    "could not start the meeting: check that the microphone is plugged in"
+    " and allowed in Windows privacy settings"
+)
 
 
 def _library_name(store: SpeakerStore | None, speaker_id: str | None) -> str | None:
@@ -67,20 +76,22 @@ def _rescan_audio_devices(state: AppState) -> None:
 def start_session(state: AppState, body: Body) -> dict:
     _rescan_audio_devices(state)
     with state.lock:
+        if state.shutdown.is_set():
+            raise conflict("oat-notes is shutting down")
+        state.refuse_while_saving()
+        if state.awaiting_backfill is not None:
+            raise conflict("save the last meeting before starting a new one")
         if state.session is not None:
             raise conflict("already recording")
         if state.transcriber is None:
             if state.model_status == "error":
                 raise conflict(state.model_error or "model failed to load")
             raise conflict("transcription model is still loading")
-        state.roster = _roster_from(state, body)
-        state.meeting_name = parse_text(body, "name") or "meeting"
-        state.lines.reset()
-        state.last_saved = None
-        state.awaiting_backfill = None
+        roster = _roster_from(state, body)
+        meeting_name = parse_text(body, "name") or "meeting"
         options = SessionOptions(
-            speakers=state.roster,
-            meeting_name=state.meeting_name,
+            speakers=roster,
+            meeting_name=meeting_name,
             use_loopback=parse_flag(body, "loopback", True),
             out_dir=state.out_dir,
             hotkey_modifiers=state.settings.hotkey_modifiers,
@@ -90,12 +101,40 @@ def start_session(state: AppState, body: Body) -> dict:
             tracking_embedding_engine=state.tracking_embedding_engine,
             cleaner=state.cleaner if parse_flag(body, "cleanup", True) else None,
         )
-        state.session = Session(
-            state.config, options, state.transcriber, SessionBridge(state).events()
-        )
-        state.session.start()
+        previous = (state.roster, state.meeting_name, state.lines)
+        state.roster, state.meeting_name, state.lines = roster, meeting_name, LineFeed()
+        session = None
+        try:
+            session = Session(
+                state.config, options, state.transcriber, SessionBridge(state).events()
+            )
+            session.start()
+        except Exception as error:
+            log.error("the meeting did not start: %s", error_kind(error))
+            if session is not None:
+                _abandon(session)
+            state.roster, state.meeting_name, state.lines = previous
+            raise conflict(_start_failure(error)) from error
+        state.session = session
+        state.last_saved = None
     state.publish_status()
     return state.status()
+
+
+def _start_failure(error: Exception) -> str:
+    if isinstance(error, MicrophoneError):
+        return MICROPHONE_FAILED
+    reason = getattr(error, "strerror", None) or error_kind(error)
+    return f"could not start the meeting: {reason} (see the oat-notes log)"
+
+
+def _abandon(session: Session) -> None:
+    """Tear down a meeting that only partly started."""
+    for step in (session.stop, session.discard):
+        try:
+            step()
+        except Exception as error:
+            log.error("cleaning up a failed start failed: %s", error_kind(error))
 
 
 def _save(state: AppState, session: Session, renames: dict[str, str] | None = None) -> None:
@@ -103,12 +142,17 @@ def _save(state: AppState, session: Session, renames: dict[str, str] | None = No
     Call with the state lock held."""
     try:
         saved = session.save(renames)
-    except OSError as error:
-        log.error("saving the transcript failed: %s", error)
+    except Exception as error:
+        log.error("saving the transcript failed: %s", error_kind(error))
         state.awaiting_backfill = session
+        state.save_failed = True
+        reason = getattr(error, "strerror", None) or error_kind(error)
+        state.save_error = f"transcript not saved, try again: {reason}"
         state.publish_status()
-        raise conflict(f"transcript not saved, try again: {error.strerror or error}") from error
+        raise conflict(state.save_error) from error
     state.awaiting_backfill = None
+    state.save_failed = False
+    state.save_error = None
     state.last_saved = str(saved) if saved else None
 
 
@@ -117,7 +161,21 @@ def stop_session(state: AppState, body: Body) -> dict:
     with state.lock:
         session = state.require_session()
         state.session = None
-    session.stop()
+        state.save_done.clear()
+    try:
+        state.publish_status()
+        _drain_and_save(state, session, discard)
+    finally:
+        state.save_done.set()
+        state.publish_status()
+    return state.status()
+
+
+def _drain_and_save(state: AppState, session: Session, discard: bool) -> None:
+    try:
+        session.stop()
+    except Exception as error:
+        log.error("stopping the meeting failed, saving what there is: %s", error_kind(error))
     needs_backfill = not discard and bool(guests_with_lines(session)) and not session.log.is_empty
     with state.lock:
         if needs_backfill:
@@ -127,8 +185,40 @@ def stop_session(state: AppState, body: Body) -> dict:
             state.last_saved = None
         else:
             _save(state, session)
-    state.publish_status()
-    return state.status()
+
+
+def save_before_quit(state: AppState, limit: float = QUIT_SAVE_LIMIT_SECONDS) -> bool:
+    """Finish and write every meeting still in memory, waiting at most
+    ``limit`` seconds. False means only the crash-safety journal is left."""
+    worker = threading.Thread(
+        target=_save_everything, args=(state,), name="save-on-quit", daemon=True
+    )
+    worker.start()
+    worker.join(limit)
+    if worker.is_alive():
+        log.error("quitting before the meeting finished saving; its journal is kept")
+        return False
+    return state.session is None and state.awaiting_backfill is None
+
+
+def _save_everything(state: AppState) -> None:
+    while True:
+        state.save_done.wait()
+        with state.lock:
+            live = state.session is not None
+        if live:
+            try:
+                stop_session(state, {})
+            except Exception as error:
+                log.error("stopping the meeting on quit failed: %s", error_kind(error))
+        if not state.saving:
+            break
+    with state.lock:
+        if state.awaiting_backfill is not None:
+            try:
+                _save(state, state.awaiting_backfill)
+            except Exception as error:
+                log.error("saving on quit failed: %s", error_kind(error))
 
 
 def finalize(state: AppState, body: Body) -> dict:
@@ -157,6 +247,22 @@ def finalize(state: AppState, body: Body) -> dict:
                 raise conflict(str(error).strip("'")) from error
         state.lines.relabel(renames)
         _save(state, session, renames)
+    state.publish_status()
+    return state.status()
+
+
+def give_up_save(state: AppState, body: Body) -> dict:
+    """Stop trying to save a meeting the drive keeps refusing. Its journal
+    stays, so the next launch recovers what reached it."""
+    with state.lock:
+        session = state.awaiting_backfill
+        if session is None or not state.save_failed:
+            raise conflict("there is no failed save to give up on")
+        session.keep_journal()
+        state.awaiting_backfill = None
+        state.save_failed = False
+        state.save_error = None
+        state.last_saved = None
     state.publish_status()
     return state.status()
 

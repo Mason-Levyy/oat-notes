@@ -22,6 +22,7 @@ PostHandler = Callable[[AppState, Body], dict]
 
 MAX_BODY_BYTES = 1_000_000
 EVENT_KEEPALIVE_SECONDS = 15.0
+UNEXPECTED_ERROR = "something went wrong: check the oat-notes log"
 
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -50,6 +51,7 @@ POST_ROUTES: dict[str, PostHandler] = {
     "/api/notes/add": meeting.add_note,
     "/api/hotkey_bank": meeting.page_hotkeys,
     "/api/finalize": meeting.finalize,
+    "/api/give_up_save": meeting.give_up_save,
     "/api/settings": settings_api.update_settings,
     "/api/dictation/toggle": settings_api.toggle_dictation,
     "/api/dictation/history/clear": settings_api.clear_dictation_history,
@@ -116,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
             name, content_type = ASSETS[self.path]
             self._send(HTTPStatus.OK, load_asset(name), content_type)
         elif self.path in GET_ROUTES:
-            self._send_json(GET_ROUTES[self.path](self.state))
+            self._answer(lambda: GET_ROUTES[self.path](self.state))
         elif self.path == "/api/events":
             self._serve_events()
         else:
@@ -139,10 +141,20 @@ class Handler(BaseHTTPRequestHandler):
         if route is None:
             self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
             return
+        self._answer(lambda: route(self.state, body))
+
+    def _answer(self, respond: Callable[[], dict]) -> None:
+        """A request that fails unexpectedly still gets a reply, and only the
+        error's type reaches the log."""
         try:
-            self._send_json(route(self.state, body))
+            payload = respond()
         except ApiError as error:
             self._send_error(error)
+        except Exception as error:
+            log.error("request failed: %s", error_kind(error))
+            self._send_json({"error": UNEXPECTED_ERROR}, HTTPStatus.INTERNAL_SERVER_ERROR)
+        else:
+            self._send_json(payload)
 
     def _read_body(self) -> Body:
         try:

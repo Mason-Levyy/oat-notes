@@ -7,8 +7,9 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -76,6 +77,8 @@ class ProfileLearningUpdate:
 
 ProfileLearningSink = Callable[[ProfileLearningUpdate], None]
 PROGRESS_STEP_SECONDS = 0.25
+HAND_OVER_POLL_SECONDS = 0.1
+STALL_LIMIT_SECONDS = 120.0
 
 
 @dataclass(frozen=True)
@@ -139,6 +142,10 @@ class Pipeline:
         self.frame_queue: queue.Queue = queue.Queue(maxsize=512)
         self._chunk_queue: queue.Queue = queue.Queue(maxsize=64)
         self._tracking_lock = threading.Lock()
+        self._blocks_chunked = 0
+        self._chunks_done = 0
+        self._abandoned = threading.Event()
+        self._drained = threading.Event()
         tracking_enabled = bool(
             speaker_resolver is not None
             and speaker_resolver.enabled
@@ -234,15 +241,70 @@ class Pipeline:
         if self._profile_thread is not None:
             self._profile_thread.start()
 
-    def finish(self) -> None:
-        """Signal end of input and block until every queued chunk is out."""
-        self.frame_queue.put(None)
-        self._chunker_thread.join()
-        self._worker_thread.join()
-        if self._tracking_thread is not None:
-            self._tracking_thread.join()
-        if self._profile_thread is not None:
-            self._profile_thread.join()
+    def finish(self) -> bool:
+        """Signal end of input and wait for as long as queued audio is still
+        being worked through, however slowly. True means transcription
+        stalled or died, so the last of the audio has no lines."""
+        seen, last = self._progress(), time.monotonic()
+        idle = 0.0
+
+        def stalled() -> bool:
+            nonlocal seen, last, idle
+            now = time.monotonic()
+            idle += min(now - last, 1.0)
+            last = now
+            progress = self._progress()
+            if progress != seen:
+                seen, idle = progress, 0.0
+            if idle < STALL_LIMIT_SECONDS:
+                return False
+            self._abandoned.set()
+            log.error("a pipeline thread stopped making progress; giving up on it")
+            return True
+
+        self._hand_over(self.frame_queue, None, self._chunker_thread, stalled)
+        for thread in (
+            self._chunker_thread,
+            self._worker_thread,
+            self._tracking_thread,
+            self._profile_thread,
+        ):
+            if thread is None or thread.ident is None:
+                continue
+            while thread.is_alive() and not self._abandoned.is_set() and not stalled():
+                thread.join(HAND_OVER_POLL_SECONDS)
+        return self._worker_thread.ident is not None and not self._drained.is_set()
+
+    def _progress(self) -> tuple[int, int]:
+        return self._blocks_chunked, self._chunks_done
+
+    def _hand_over(
+        self,
+        target: queue.Queue,
+        item: object,
+        consumer: threading.Thread | None,
+        give_up: Callable[[], bool] = lambda: False,
+    ) -> None:
+        """Wait for room only while somebody is left to make it."""
+        while True:
+            try:
+                target.put(item, timeout=HAND_OVER_POLL_SECONDS)
+                return
+            except queue.Full:
+                if consumer is None or not consumer.is_alive():
+                    log.error("a pipeline thread has died; its input is dropped")
+                    return
+                if self._abandoned.is_set() or give_up():
+                    return
+
+    def _next(self, source: queue.Queue):
+        """The next item, or None once the meeting has been given up on."""
+        while not self._abandoned.is_set():
+            try:
+                return source.get(timeout=HAND_OVER_POLL_SECONDS)
+            except queue.Empty:
+                pass
+        return None
 
     def split_channel(self, channel: Channel) -> bool:
         """Cut the in-flight chunk on ``channel`` right now (hotkey press).
@@ -369,7 +431,7 @@ class Pipeline:
             self._tracking_gates[channel].force(speaker_index)
 
     def _emit_profile_learning(self, update: ProfileLearningUpdate) -> None:
-        if self._profile_learning_sink is not None:
+        if self._profile_learning_sink is not None and not self._abandoned.is_set():
             self._profile_learning_sink(update)
 
     def _recent_active_channels(self, timestamp: float) -> list[Channel]:
@@ -545,50 +607,67 @@ class Pipeline:
                 self._manual_turns[key] = pending
                 self._pending_manual[chunk.channel] = None
         manual = self._manual_turns.get(key)
-        self._chunk_queue.put(replace(chunk, manual_speaker_index=manual))
+        self._hand_over(
+            self._chunk_queue,
+            replace(chunk, manual_speaker_index=manual),
+            self._worker_thread,
+        )
         if chunk.turn_end:
             self._manual_turns.pop(key, None)
 
     def _run_chunker(self) -> None:
-        while True:
-            block = self.frame_queue.get()
-            if block is None:
-                with self._learning_lock:
-                    candidate = self._profile_candidate
-                    self._profile_candidate = None
-                    self._learning_blocked_channels.clear()
-                if candidate is not None:
-                    self._emit_profile_learning(
-                        self._skipped(
-                            candidate.speaker_index,
-                            "meeting_ended",
-                            candidate.source,
-                            candidate.speech_seconds,
-                        )
+        try:
+            while (block := self._next(self.frame_queue)) is not None:
+                try:
+                    self._chunk_block(block)
+                except Exception as error:
+                    log.error("audio chunking failed: %s", error_kind(error))
+                self._blocks_chunked += 1
+            self._flush_input()
+        finally:
+            self._hand_over(self._chunk_queue, None, self._worker_thread)
+            if self._tracking_queue is not None:
+                self._hand_over(self._tracking_queue, None, self._tracking_thread)
+            if self._profile_queue is not None:
+                self._hand_over(self._profile_queue, None, self._profile_thread)
+
+    def _flush_input(self) -> None:
+        with self._learning_lock:
+            candidate = self._profile_candidate
+            self._profile_candidate = None
+            self._learning_blocked_channels.clear()
+        if candidate is not None:
+            try:
+                self._emit_profile_learning(
+                    self._skipped(
+                        candidate.speaker_index,
+                        "meeting_ended",
+                        candidate.source,
+                        candidate.speech_seconds,
                     )
-                for chunker in self._chunkers.values():
-                    final_chunk = chunker.flush()
-                    if final_chunk is not None:
-                        self._queue_chunk(final_chunk)
-                self._chunk_queue.put(None)
-                if self._tracking_queue is not None:
-                    self._tracking_queue.put(None)
-                if self._profile_queue is not None:
-                    self._profile_queue.put(None)
-                return
-            if isinstance(block, _BeginProfileLearning):
-                self._begin_profile_learning(block)
-                continue
-            if isinstance(block, _CancelProfileLearning):
-                self._cancel_profile_learning()
-                continue
-            if isinstance(block, _Split):
-                forced = self._chunkers[block.channel].split()
-                if forced is not None:
-                    self._queue_chunk(forced)
-                if block.speaker_index is not None:
-                    self._pending_manual[block.channel] = block.speaker_index
-                continue
+                )
+            except Exception as error:
+                log.error("speaker profile learning failed: %s", error_kind(error))
+        for chunker in self._chunkers.values():
+            try:
+                final_chunk = chunker.flush()
+                if final_chunk is not None:
+                    self._queue_chunk(final_chunk)
+            except Exception as error:
+                log.error("audio chunking failed: %s", error_kind(error))
+
+    def _chunk_block(self, block: object) -> None:
+        if isinstance(block, _BeginProfileLearning):
+            self._begin_profile_learning(block)
+        elif isinstance(block, _CancelProfileLearning):
+            self._cancel_profile_learning()
+        elif isinstance(block, _Split):
+            forced = self._chunkers[block.channel].split()
+            if forced is not None:
+                self._queue_chunk(forced)
+            if block.speaker_index is not None:
+                self._pending_manual[block.channel] = block.speaker_index
+        else:
             channel, timestamp, samples = block
             for chunk in self._chunkers[channel].push(timestamp, samples):
                 self._queue_chunk(chunk)
@@ -599,122 +678,151 @@ class Pipeline:
         sink = self._speaker_tracking_sink
         if tracking_queue is None or resolver is None or sink is None:
             return
-        while True:
-            item = tracking_queue.get()
-            if item is None:
-                return
-            generation, chunk = item
-            if self._tracking_paused(chunk.channel):
-                continue
-            with self._tracking_lock:
-                if generation != self._tracking_generations[chunk.channel]:
-                    continue
-            if not resolver.wants_embedding(chunk):
-                continue
+        while (item := self._next(tracking_queue)) is not None:
             try:
-                embedding = resolver.embed_for_tracking(chunk)
-                decision = resolver.resolve(chunk, embedding)
+                self._track_chunk(*item, resolver, sink)
             except Exception as error:
                 log.error("speaker tracking failed: %s", error_kind(error))
-                continue
-            if self._tracking_paused(chunk.channel):
-                continue
-            with self._tracking_lock:
-                if generation != self._tracking_generations[chunk.channel]:
-                    continue
-                gate = self._tracking_gates[chunk.channel]
-                confirmed = gate.observe(decision)
-            if confirmed is not None and confirmed.speaker_index is not None:
-                self.split_channel(chunk.channel)
-                sink(
-                    confirmed.speaker_index,
-                    chunk.channel,
-                    confirmed.source,
-                    confirmed.confidence,
-                )
+
+    def _track_chunk(
+        self,
+        generation: int,
+        chunk: AudioChunk,
+        resolver: SpeakerResolver,
+        sink: TrackingSink,
+    ) -> None:
+        if self._tracking_paused(chunk.channel):
+            return
+        with self._tracking_lock:
+            if generation != self._tracking_generations[chunk.channel]:
+                return
+        if not resolver.wants_embedding(chunk):
+            return
+        embedding = resolver.embed_for_tracking(chunk)
+        decision = resolver.resolve(chunk, embedding)
+        if self._tracking_paused(chunk.channel):
+            return
+        with self._tracking_lock:
+            if generation != self._tracking_generations[chunk.channel]:
+                return
+            gate = self._tracking_gates[chunk.channel]
+            confirmed = gate.observe(decision)
+        if self._abandoned.is_set():
+            return
+        if confirmed is not None and confirmed.speaker_index is not None:
+            self.split_channel(chunk.channel)
+            sink(
+                confirmed.speaker_index,
+                chunk.channel,
+                confirmed.source,
+                confirmed.confidence,
+            )
 
     def _run_profile_worker(self) -> None:
         profile_queue = self._profile_queue
         resolver = self._speaker_resolver
         if profile_queue is None or resolver is None:
             return
-        while True:
-            job = profile_queue.get()
-            if job is None:
-                return
-            with self._learning_lock:
-                if job.generation != self._learning_generation:
-                    continue
+        while (job := self._next(profile_queue)) is not None:
             try:
-                embedding = resolver.embed_for_tracking(job.chunk)
+                self._learn_profile(job, resolver)
             except Exception as error:
                 log.error("speaker profile learning failed: %s", error_kind(error))
-                self._abandon_job(job, "embedding_error")
-                continue
+                try:
+                    self._abandon_job(job, "embedding_error")
+                except Exception as abandon_error:
+                    log.error(
+                        "speaker profile learning failed: %s", error_kind(abandon_error)
+                    )
 
-            with self._learning_lock:
-                if job.generation != self._learning_generation:
-                    continue
-                result = resolver.add_manual_sample(
-                    job.speaker_index, job.chunk, embedding
-                )
-                self._learning_blocked_channels.discard(job.chunk.channel)
-            state, total_seconds = resolver.profile_status(job.speaker_index)
-            self._reset_tracking(job.chunk.channel, job.speaker_index)
-            self._emit_profile_learning(
-                ProfileLearningUpdate(
-                    "saved" if result.accepted else "skipped",
-                    job.speaker_index,
-                    job.chunk.channel,
-                    job.chunk.speech_seconds or 0.0,
-                    self._config.manual_enrollment_seconds,
-                    reason=result.reason,
-                    profile_state=state,
-                    enrollment_seconds=total_seconds,
-                )
+    def _learn_profile(self, job: _ProfileJob, resolver: SpeakerResolver) -> None:
+        with self._learning_lock:
+            if job.generation != self._learning_generation:
+                return
+        embedding = resolver.embed_for_tracking(job.chunk)
+        with self._learning_lock:
+            if job.generation != self._learning_generation or self._abandoned.is_set():
+                return
+            result = resolver.add_manual_sample(job.speaker_index, job.chunk, embedding)
+            self._learning_blocked_channels.discard(job.chunk.channel)
+        state, total_seconds = resolver.profile_status(job.speaker_index)
+        self._reset_tracking(job.chunk.channel, job.speaker_index)
+        self._emit_profile_learning(
+            ProfileLearningUpdate(
+                "saved" if result.accepted else "skipped",
+                job.speaker_index,
+                job.chunk.channel,
+                job.chunk.speech_seconds or 0.0,
+                self._config.manual_enrollment_seconds,
+                reason=result.reason,
+                profile_state=state,
+                enrollment_seconds=total_seconds,
             )
+        )
 
     def _run_worker(self) -> None:
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="speaker-id") as pool:
-            while True:
-                chunk: AudioChunk | None = self._chunk_queue.get()
-                if chunk is None:
-                    return
-                future = None
-                if (
-                    self._speaker_resolver is not None
-                    and self._speaker_resolver.wants_embedding(chunk)
-                ):
-                    future = pool.submit(self._speaker_resolver.embed, chunk)
+            while (chunk := self._next(self._chunk_queue)) is not None:
+                if self._abandoned.is_set():
+                    break
                 try:
-                    segment = self._transcriber.transcribe(chunk)
+                    self._transcribe_chunk(chunk, pool)
                 except Exception as error:
-                    log.error("transcription failed: %s", error_kind(error))
-                    continue
-                segment = replace(segment, turn_end=chunk.turn_end)
+                    log.error("delivering a transcript line failed: %s", error_kind(error))
+                self._chunks_done += 1
+            else:
+                if not self._abandoned.is_set():
+                    self._drained.set()
 
-                embedding = None
-                if self._speaker_resolver is not None:
-                    if future is not None:
-                        try:
-                            embedding = future.result()
-                        except Exception as error:
-                            log.error("speaker recognition failed: %s", error_kind(error))
-                    decision = self._speaker_resolver.resolve(chunk, embedding)
-                    segment = replace(
-                        segment,
-                        speaker=decision.name,
-                        speaker_id=decision.speaker_id,
-                        speaker_index=decision.speaker_index,
-                        attribution=decision.source,
-                        confidence=decision.confidence,
-                    )
-                elif self._attributor is not None:
-                    segment = replace(
-                        segment, speaker=self._attributor.for_chunk(chunk)
-                    )
-                if segment.text or (
-                    self._speaker_resolver is not None and segment.turn_end
-                ):
-                    latency = self._clock.now() - chunk.end
-                    self._sink(segment, latency, embedding)
+    def _transcribe_chunk(self, chunk: AudioChunk, pool: ThreadPoolExecutor) -> None:
+        future = None
+        try:
+            if (
+                self._speaker_resolver is not None
+                and self._speaker_resolver.wants_embedding(chunk)
+            ):
+                future = pool.submit(self._speaker_resolver.embed, chunk)
+        except Exception as error:
+            log.error("speaker recognition failed: %s", error_kind(error))
+        try:
+            segment = self._transcriber.transcribe(chunk)
+        except Exception as error:
+            log.error("transcription failed: %s", error_kind(error))
+            return
+        segment = replace(segment, turn_end=chunk.turn_end)
+
+        embedding = None
+        try:
+            segment, embedding = self._attribute(segment, chunk, future)
+        except Exception as error:
+            log.error("speaker attribution failed: %s", error_kind(error))
+            if self._speaker_resolver is not None:
+                segment = replace(segment, speaker="Unknown", attribution="unknown")
+        if self._abandoned.is_set():
+            return
+        if segment.text or (self._speaker_resolver is not None and segment.turn_end):
+            latency = self._clock.now() - chunk.end
+            self._sink(segment, latency, embedding)
+
+    def _attribute(
+        self, segment: TranscriptSegment, chunk: AudioChunk, future: Future | None
+    ) -> tuple[TranscriptSegment, np.ndarray | None]:
+        embedding = None
+        if self._speaker_resolver is not None:
+            if future is not None:
+                try:
+                    embedding = future.result()
+                except Exception as error:
+                    log.error("speaker recognition failed: %s", error_kind(error))
+            decision = self._speaker_resolver.resolve(chunk, embedding)
+            segment = replace(
+                segment,
+                speaker=decision.name,
+                speaker_id=decision.speaker_id,
+                speaker_index=decision.speaker_index,
+                attribution=decision.source,
+                confidence=decision.confidence,
+            )
+        elif self._attributor is not None:
+            segment = replace(segment, speaker=self._attributor.for_chunk(chunk))
+        return segment, embedding

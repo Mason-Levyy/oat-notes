@@ -18,6 +18,7 @@ TERMINAL_PHASES = ("done", "stopped", "error")
 
 def _mutate(state: AppState, operation: Callable[[SpeakerStore], object]) -> dict:
     with state.lock:
+        state.refuse_while_saving()
         if state.session is not None:
             raise conflict("end the meeting before changing the speaker library")
         if state.speaker_store is None:
@@ -74,6 +75,7 @@ def delete_group(state: AppState, body: Body) -> dict:
 def start_voice_recording(state: AppState, body: Body) -> dict:
     speaker_id = parse_id(body)
     with state.lock:
+        state.refuse_while_saving()
         if state.session is not None:
             raise conflict("end the meeting before recording a voice sample")
         if state.speaker_store is None or state.embedding_engine is None:

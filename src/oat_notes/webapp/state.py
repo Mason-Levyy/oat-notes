@@ -93,7 +93,11 @@ class AppState:
         self.hub = hub or EventHub()
         self.lock = threading.Lock()
         self.session: Session | None = None
+        self.save_done = threading.Event()
+        self.save_done.set()
         self.awaiting_backfill: Session | None = None
+        self.save_failed = False
+        self.save_error: str | None = None
         self.enrollment: VoiceEnrollmentRecorder | None = None
         self.enrollment_event: dict | None = None
         self.roster: tuple[Speaker, ...] = ()
@@ -103,11 +107,26 @@ class AppState:
         self.recovered: list[str] = []
         self.shutdown = shutdown or threading.Event()
 
+    @property
+    def saving(self) -> bool:
+        """A stopped meeting is still being drained and written."""
+        return not self.save_done.is_set()
+
+    def refuse_while_saving(self) -> None:
+        if self.saving:
+            raise conflict("the last meeting is still saving")
+
+    def meeting_unfinished(self) -> bool:
+        """Live, still saving, or waiting for guest names. Caller holds
+        ``lock``."""
+        return self.session is not None or self.saving or self.awaiting_backfill is not None
+
     def publish_status(self) -> None:
         self.hub.publish({"type": "status", "recording": self.session is not None})
 
     def require_session(self) -> Session:
         """Caller holds ``lock``."""
+        self.refuse_while_saving()
         if self.session is None:
             raise conflict("not recording")
         return self.session
@@ -127,6 +146,9 @@ class AppState:
             recording = session is not None
             report = {
                 "recording": recording,
+                "saving": self.saving,
+                "save_failed": self.save_failed,
+                "save_error": self.save_error,
                 "speakers": [
                     self._speaker_status(index, speaker, session)
                     for index, speaker in enumerate(self.roster)
@@ -185,6 +207,7 @@ class AppState:
                 "profile_learning": None,
                 "elapsed": 0.0,
                 "channels": [],
+                "warning": None,
                 "hotkey_bank": 0,
             }
         return {
@@ -198,6 +221,7 @@ class AppState:
             ),
             "elapsed": session.elapsed(),
             "channels": [channel.value for channel in session.channels],
+            "warning": session.warning,
             "hotkey_bank": session.hotkey_bank,
         }
 
