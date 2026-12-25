@@ -16,6 +16,7 @@ import logging
 import queue
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .dictation.phases import (
@@ -50,6 +51,8 @@ _BORDER = _PIXEL
 _CORNER_STEPS = 2
 _BOTTOM_MARGIN = 72
 _METER_BARS = 9
+_FONT_PIXELS = 11
+_STANDARD_DPI = 96
 _DOT = _PIXEL * 3
 _LABEL_X = _PIXEL * 3 + _DOT + 6
 _METER_SPAN = _PIXEL * 2
@@ -60,7 +63,14 @@ _GWL_EXSTYLE = -20
 _WS_EX_NOACTIVATE = 0x08000000
 _WS_EX_TOOLWINDOW = 0x00000080
 _WS_EX_TOPMOST = 0x00000008
+_SW_HIDE = 0
 _SW_SHOWNOACTIVATE = 4
+_HWND_TOPMOST = -1
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOACTIVATE = 0x0010
+_SWP_SHOWWINDOW = 0x0040
+_MDT_EFFECTIVE_DPI = 0
 _DPI_PER_MONITOR_AWARE_V2 = -4
 _DPI_PER_MONITOR_AWARE_WINDOWS_10 = 2
 _MONITOR_DEFAULTTONEAREST = 2
@@ -116,23 +126,63 @@ def set_dpi_awareness() -> None:
         log.warning("DPI awareness not set; the overlay may be blurry: %s", error_kind(error))
 
 
-def cursor_work_area() -> tuple[int, int, int, int]:
-    """Work area of the monitor under the pointer — already excludes the
-    taskbar. Falls back to a sane primary-display guess."""
+def target_monitor() -> tuple[tuple[int, int, int, int], float]:
+    """Work area and display scale of the monitor holding the focused window,
+    which is where the text will land, or else the one under the pointer. The
+    work area already excludes the taskbar."""
+    fallback = ((0, 0, 1920, 1080), 1.0)
     if sys.platform != "win32":
-        return (0, 0, 1920, 1080)
+        return fallback
     try:
         user32 = ctypes.windll.user32
-        point = _Point()
-        user32.GetCursorPos(ctypes.byref(point))
-        monitor = user32.MonitorFromPoint(point, _MONITOR_DEFAULTTONEAREST)
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.MonitorFromWindow.restype = ctypes.c_void_p
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        focused = user32.GetForegroundWindow()
+        if focused:
+            monitor = user32.MonitorFromWindow(
+                ctypes.c_void_p(focused), _MONITOR_DEFAULTTONEAREST
+            )
+        else:
+            point = _Point()
+            user32.GetCursorPos(ctypes.byref(point))
+            monitor = user32.MonitorFromPoint(point, _MONITOR_DEFAULTTONEAREST)
         info = _MonitorInfo()
         info.cbSize = ctypes.sizeof(_MonitorInfo)
-        user32.GetMonitorInfoW(monitor, ctypes.byref(info))
+        if not user32.GetMonitorInfoW(ctypes.c_void_p(monitor), ctypes.byref(info)):
+            return fallback
         work = info.rcWork
-        return (work.left, work.top, work.right, work.bottom)
+        area = (work.left, work.top, work.right, work.bottom)
     except Exception:
-        return (0, 0, 1920, 1080)
+        return fallback
+    return (area, _monitor_scale(monitor))
+
+
+def _monitor_scale(monitor) -> float:
+    try:
+        horizontal, vertical = ctypes.c_uint(), ctypes.c_uint()
+        ctypes.windll.shcore.GetDpiForMonitor(
+            ctypes.c_void_p(monitor),
+            _MDT_EFFECTIVE_DPI,
+            ctypes.byref(horizontal),
+            ctypes.byref(vertical),
+        )
+        return horizontal.value / _STANDARD_DPI if horizontal.value else 1.0
+    except Exception as error:
+        log.debug("monitor DPI unavailable: %s", error_kind(error))
+        return 1.0
+
+
+def placement(
+    work: tuple[int, int, int, int], scale: float
+) -> tuple[int, int, int, int]:
+    """Width, height and position of the pill: centred above the bottom of the
+    work area and never outside it."""
+    left, top, right, bottom = work
+    width, height = round(_WIDTH * scale), round(_HEIGHT * scale)
+    x = left + (right - left - width) // 2
+    y = bottom - height - round(_BOTTOM_MARGIN * scale)
+    return (width, height, max(left, x), max(top, y))
 
 
 def make_click_through_and_unfocusable(hwnd: int) -> None:
@@ -204,7 +254,13 @@ def meter_heights(level: float, bars: int = _METER_BARS) -> list[float]:
 class Overlay:
     """Created and run on the main thread; fed from anywhere via ``post``."""
 
-    def __init__(self, on_quit=None, on_open_ui=None) -> None:
+    def __init__(
+        self,
+        on_quit=None,
+        on_open_ui=None,
+        enabled: Callable[[], bool] = lambda: True,
+    ) -> None:
+        self._enabled = enabled
         self._queue: queue.Queue[OverlayState] = queue.Queue(maxsize=64)
         self._state = OverlayState()
         self._level: float | None = None
@@ -213,7 +269,9 @@ class Overlay:
         self._root = None
         self._canvas = None
         self._visible = False
+        self._needs_preparing = False
         self._hide_job = None
+        self._scale = 1.0
 
     def post(self, state: OverlayState) -> None:
         """Thread-safe. Drops rather than blocks, like every other producer
@@ -264,8 +322,9 @@ class Overlay:
         self._canvas.pack()
         self._build_menu(tk)
         self._position()
-        self._realize_then_apply_focus_guard()
-        self._root.withdraw()
+        self._needs_preparing = True
+        if self._enabled():
+            self._prepare_hidden_window()
 
         def tick() -> None:
             if should_stop.is_set():
@@ -289,12 +348,38 @@ class Overlay:
         except Exception:
             return 0
 
-    def _realize_then_apply_focus_guard(self) -> None:
-        """A window has no HWND until Tk has realized it, and both creating
-        and deiconifying one clear the guard, so every path that puts this on
-        screen re-applies it."""
+    def _prepare_hidden_window(self) -> None:
+        """Tk documents that ``wm deiconify`` on Windows gives the window the
+        focus. So it is mapped once, here, with the focus handed straight back,
+        and from then on shown and hidden through Win32 without activating.
+        A HUD that is off is not mapped until it is turned on."""
+        self._needs_preparing = False
+        if sys.platform != "win32":
+            return
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        focused = user32.GetForegroundWindow()
+        self._root.deiconify()
         self._root.update_idletasks()
         make_click_through_and_unfocusable(self._hwnd())
+        user32.ShowWindow(ctypes.c_void_p(self._hwnd()), _SW_HIDE)
+        if focused:
+            user32.SetForegroundWindow(ctypes.c_void_p(focused))
+
+    def _reveal(self) -> None:
+        if sys.platform != "win32":
+            self._root.deiconify()
+            return
+        self._root.update_idletasks()
+        ctypes.windll.user32.SetWindowPos(
+            ctypes.c_void_p(self._hwnd()),
+            ctypes.c_void_p(_HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE | _SWP_SHOWWINDOW,
+        )
 
     def _build_menu(self, tk) -> None:
         """Right-click menu stands in for a tray icon — no extra dependency."""
@@ -310,10 +395,10 @@ class Overlay:
         )
 
     def _position(self) -> None:
-        left, _top, right, bottom = cursor_work_area()
-        x = left + (right - left - _WIDTH) // 2
-        y = bottom - _HEIGHT - _BOTTOM_MARGIN
-        self._root.geometry(f"{_WIDTH}x{_HEIGHT}+{x}+{y}")
+        work, self._scale = target_monitor()
+        width, height, x, y = placement(work, self._scale)
+        self._canvas.config(width=width, height=height)
+        self._root.geometry(f"{width}x{height}+{x}+{y}")
 
     def _drain(self) -> None:
         latest = None
@@ -323,8 +408,21 @@ class Overlay:
             except queue.Empty:
                 break
         level, self._level = self._level, None
+        recording = (LISTENING, LATCHED)
+        starting = (
+            latest is not None
+            and latest.phase in recording
+            and self._state.phase not in recording
+        )
         if latest is not None:
             self._state = latest
+        if not self._enabled():
+            self._hide()
+            return
+        if self._needs_preparing:
+            self._prepare_hidden_window()
+        if starting and self._visible:
+            self._position()
         if level is not None and self._state.phase in (LISTENING, LATCHED):
             self._state = replace(self._state, level=level)
         elif latest is None:
@@ -347,14 +445,16 @@ class Overlay:
         if self._visible:
             return
         self._position()
-        self._root.deiconify()
-        self._realize_then_apply_focus_guard()
+        self._reveal()
         self._visible = True
 
     def _hide(self) -> None:
         if not self._visible:
             return
-        self._root.withdraw()
+        if sys.platform == "win32":
+            ctypes.windll.user32.ShowWindow(ctypes.c_void_p(self._hwnd()), _SW_HIDE)
+        else:
+            self._root.withdraw()
         self._visible = False
 
     def _schedule_hide(self) -> None:
@@ -389,10 +489,11 @@ class Overlay:
             text=phase_label(state),
             anchor="w",
             fill=INK,
-            font=("Consolas", 8, "bold"),
+            font=("Consolas", -round(_FONT_PIXELS * self._scale), "bold"),
         )
         if recording:
             self._draw_meter(canvas)
+        canvas.scale("all", 0, 0, self._scale, self._scale)
 
     def _draw_body(self, canvas) -> None:
         for left, top, right, bottom in pixel_rounded_rows(_WIDTH, _HEIGHT):

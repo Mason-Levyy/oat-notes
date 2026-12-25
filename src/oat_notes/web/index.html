@@ -1007,7 +1007,7 @@ function whileBusy(button, start) {
 
 const LINE_EVENTS = new Set(["line", "line_update", "line_drop"]);
 const REPLAYED_EVENTS = new Set([...LINE_EVENTS,
-  "note", "speaker", "hotkey_bank", "profile_learning", "health"]);
+  "note", "speaker", "hotkey_bank", "profile_learning", "health", "dictation"]);
 let refreshing = null;
 let refreshAgain = false;
 let inTransit = [];

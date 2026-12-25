@@ -24,6 +24,7 @@ from .paths import app_data_dir
 
 MUTEX_NAME = "Local\\oat-notes-single-instance"
 _ERROR_ALREADY_EXISTS = 183
+_ERROR_ACCESS_DENIED = 5
 
 _IS_WINDOWS = sys.platform == "win32"
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if _IS_WINDOWS else None
@@ -58,6 +59,9 @@ class SingleInstance:
             return None
         handle = _kernel32.CreateMutexW(None, False, self._name)
         if not handle:
+            # An elevated copy's mutex refuses a non-elevated one outright.
+            if ctypes.get_last_error() == _ERROR_ACCESS_DENIED:
+                return self._running_url(port)
             return None
         if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
             _kernel32.CloseHandle(handle)

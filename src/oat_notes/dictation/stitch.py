@@ -17,7 +17,14 @@ from .words import ORDINARY_WORDS
 _LINE_COMMAND = re.compile(r"^new\s+(?:line|paragraph)(?!\w)", re.IGNORECASE)
 _MIN_WORDS_FOR_FULL_STOP = 3
 _ENDS_IN_A_DETERMINER = re.compile(
-    r"(?<![\w'’-])(?:a|an|the|every|my|our|your|their)\.?$", re.IGNORECASE
+    r"(?<![\w'’-])(?:a|an|the|every|my|our|your|their|another|each|its|whole)\.?$",
+    re.IGNORECASE,
+)
+_ENDS_IN_A_WORD_THAT_ALSO_CLOSES_SENTENCES = re.compile(
+    r"(?<![\w'’-])(?:this|that|any|no|his|her)\.?$", re.IGNORECASE
+)
+_LINE_COMMAND_RUNNING_ON = re.compile(
+    r"^(?i:new\s+(?:line|paragraph))\s+[a-z]"
 )
 _OPENING_WORD = re.compile(r"[A-Za-z][A-Za-z'’-]*")
 _CAPITAL_MID_SENTENCE = re.compile(r"(?<=[^\s.!?])[ \t]+([A-Z][\w'’-]*)")
@@ -73,7 +80,13 @@ def _splits_new_line_from_its_determiner(
     return bool(
         pause < sentence_gap_seconds
         and _LINE_COMMAND.match(text)
-        and _ENDS_IN_A_DETERMINER.search(stitched)
+        and (
+            _ENDS_IN_A_DETERMINER.search(stitched)
+            or (
+                _LINE_COMMAND_RUNNING_ON.match(text)
+                and _ENDS_IN_A_WORD_THAT_ALSO_CLOSES_SENTENCES.search(stitched)
+            )
+        )
     )
 
 

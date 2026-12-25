@@ -906,3 +906,15 @@ def test_escape_stops_text_still_waiting_for_the_previous_paste(monkeypatch, sec
         go.set()
         controller.stop()
     assert win32.pasted == ["Hello world"]
+
+
+def test_escape_and_replay_are_only_claimed_while_dictation_has_a_use_for_them(injected):
+    controller, _ = make_controller()
+    assert not controller._can_cancel()
+    assert not controller._can_replay()
+    controller._on_arm(_Command("arm"))
+    assert controller._can_cancel()
+    controller._on_cancel()
+    assert not controller._can_cancel()
+    controller.last_text = "said"
+    assert controller._can_replay()

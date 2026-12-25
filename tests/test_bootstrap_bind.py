@@ -4,6 +4,7 @@ import logging
 import socket
 import sys
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -161,3 +162,64 @@ def test_a_start_up_failure_with_a_console_is_only_printed(monkeypatch, message_
 
     assert message_boxes == []
     assert "port taken" in caplog.text
+
+
+def test_the_hud_loop_runs_even_when_the_setting_is_off_so_it_can_be_turned_on(
+    tmp_path, monkeypatch
+):
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(replace(store.load(), overlay_enabled=False))
+    instance = SimpleNamespace(acquire=lambda port: None, release=lambda: None)
+    quiet = SimpleNamespace(
+        post_level=None,
+        bind=lambda *a: None,
+        start=lambda: None,
+        stop=lambda: None,
+        options=SimpleNamespace(enabled=False),
+    )
+    shown = []
+    monkeypatch.setattr(bootstrap, "SingleInstance", lambda: instance)
+    monkeypatch.setattr(bootstrap, "SettingsStore", lambda: store)
+    monkeypatch.setattr(bootstrap, "SpeakerStore", lambda: None)
+    for name in ("HotkeyListener", "Overlay", "DictationController"):
+        monkeypatch.setattr(bootstrap, name, lambda *a, **k: quiet)
+    monkeypatch.setattr(bootstrap, "initialize_models", lambda *a: None)
+    monkeypatch.setattr(
+        bootstrap, "await_shutdown", lambda state, overlay, show_overlay: shown.append(show_overlay)
+    )
+    monkeypatch.setattr(bootstrap, "shut_down", lambda *a: a[-1].shutdown() or a[-1].server_close())
+    args = argparse.Namespace(port=0, out_dir=tmp_path, model=None, no_overlay=False)
+
+    bootstrap.serve(Config(), args, open_browser=False)
+
+    assert shown == [True]
+
+
+def test_the_lock_is_kept_until_the_hook_and_dictation_have_stopped(monkeypatch):
+    order = []
+    monkeypatch.setattr(bootstrap, "exit_backstop", lambda: None)
+    monkeypatch.setattr(bootstrap, "flush_pending_restore", lambda: order.append("clipboard"))
+    monkeypatch.setattr(bootstrap.meeting, "save_before_quit", lambda state: True)
+    bootstrap.shut_down(
+        AppState(Config(), transcriber=None),
+        SimpleNamespace(release=lambda: order.append("release")),
+        SimpleNamespace(stop=lambda: order.append("dictation")),
+        SimpleNamespace(stop=lambda: order.append("hook")),
+        SimpleNamespace(shutdown=lambda: None, server_close=lambda: order.append("socket")),
+    )
+    assert order == ["socket", "hook", "dictation", "clipboard", "release"]
+
+
+def test_back_to_back_events_of_one_phase_all_reach_the_page():
+    published = []
+    relay = bootstrap.DictationPhaseRelay(
+        SimpleNamespace(post_phase=lambda *a: None),
+        SimpleNamespace(publish=published.append),
+    )
+    relay("error", {"error": "first"})
+    relay("error", {"error": "second"})
+    relay("inserted", {"characters": 3})
+    relay("inserted", {"characters": 9})
+    assert [event.get("error", event.get("characters")) for event in published] == [
+        "first", "second", 3, 9
+    ]

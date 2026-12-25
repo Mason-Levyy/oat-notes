@@ -171,18 +171,16 @@ def await_shutdown(state: AppState, overlay: Overlay, show_overlay: bool = True)
 
 
 class DictationPhaseRelay:
-    """Every phase reaches the overlay; the browser only hears changes."""
+    """Every phase reaches the overlay and the browser. A repeat of the same
+    phase still differs: a second insert, a new error, the switch to email."""
 
     def __init__(self, overlay: Overlay, hub: EventHub) -> None:
         self._overlay = overlay
         self._hub = hub
-        self._last_phase = ""
 
     def __call__(self, phase: DictationPhase, details: dict) -> None:
         self._overlay.post_phase(phase, details)
-        if self._last_phase != phase:
-            self._last_phase = phase
-            self._hub.publish({"type": "dictation", "phase": phase, **details})
+        self._hub.publish({"type": "dictation", "phase": phase, **details})
 
 
 def quit_from_overlay(state: AppState, open_ui: Callable[[], object]) -> None:
@@ -269,7 +267,11 @@ def serve(config: Config, args: argparse.Namespace, open_browser: bool = True) -
     def open_ui() -> None:
         webbrowser.open(url)
 
-    overlay = Overlay(on_quit=lambda: quit_from_overlay(state, open_ui), on_open_ui=open_ui)
+    overlay = Overlay(
+        on_quit=lambda: quit_from_overlay(state, open_ui),
+        on_open_ui=open_ui,
+        enabled=lambda: state.settings.overlay_enabled,
+    )
     device_index = getattr(args, "device_index", None)
     dictation = DictationController(
         config,
@@ -321,7 +323,7 @@ def serve(config: Config, args: argparse.Namespace, open_browser: bool = True) -
     model_thread.daemon = True
     model_thread.start()
     try:
-        await_shutdown(state, overlay, show_overlay=settings.overlay_enabled and not args.no_overlay)
+        await_shutdown(state, overlay, show_overlay=not args.no_overlay)
     except KeyboardInterrupt:
         log.info("interrupted")
     print("Shutting down…", flush=True)
@@ -342,10 +344,10 @@ def shut_down(
     exit_backstop()
     server.shutdown()
     server.server_close()
-    instance.release()
+    hotkey_listener.stop()
     dictation.stop()
     flush_pending_restore()
-    hotkey_listener.stop()
+    instance.release()
 
 
 def _already_running(url: str, open_browser: bool) -> None:

@@ -139,8 +139,8 @@ and cloud clipboard sync.
 
 Settings → **SHORTCUTS** changes the chords. Settings → **DICTATION** turns
 email detection, clipboard restore, spoken punctuation and the floating HUD on
-or off, and edits the vocabulary. The HUD setting applies the next time the app
-starts. Dictation always inserts by pasting through
+or off, and edits the vocabulary. The HUD setting takes effect as soon as it is
+saved. Dictation always inserts by pasting through
 the clipboard. Installing with the *Start with Windows* option adds a
 `--background` startup shortcut; launching the app again while it's running
 opens the UI on that instance.

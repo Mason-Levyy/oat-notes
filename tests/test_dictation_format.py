@@ -14,6 +14,7 @@ from oat_notes.dictation.format import (
     postprocess_email,
     vocabulary_hotwords,
 )
+from oat_notes.fillers import DICTATION_FILLERS
 
 
 class FakeEngine:
@@ -482,3 +483,163 @@ def test_millimetres_in_a_list_of_units_are_kept():
 def test_a_letter_used_as_a_name_is_not_a_stutter():
     assert apply_rules("We raised a Series A a year ago.") == "We raised a Series A a year ago."
     assert apply_rules("It was a a year ago.") == "It was a year ago."
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("Yes comma of course I can.", "Yes, of course I can."),
+        ("We are done period Of course we can revisit.",
+         "We are done. Of course we can revisit."),
+        ("I will call her period", "I will call her."),
+        ("I sent it to her comma then left.", "I sent it to her, then left."),
+        ("I gave it to her full stop", "I gave it to her."),
+        ("No comma I can't make it.", "No, I can't make it."),
+        ("The answer is no period", "The answer is no."),
+        ("We picked plan A comma then plan B.", "We picked plan A, then plan B."),
+        ("She got an A period", "She got an A."),
+        ("Are you coming or no question mark", "Are you coming or no?"),
+        ("We should help one another period", "We should help one another."),
+        ("He said open quote we are done period close quote",
+         'He said "we are done."'),
+        ("He said open quote we are done period end quote",
+         'He said "we are done."'),
+        ("See the appendix open paren page two period close paren",
+         "See the appendix (page two.)"),
+        ("It is in the notes open bracket see below full stop close bracket",
+         "It is in the notes (see below.)"),
+        ("Thanks for the update period Talk soon period",
+         "Thanks for the update. Talk soon."),
+        ("Can you send the file question mark", "Can you send the file?"),
+        ("That is amazing exclamation mark", "That is amazing!"),
+        ("Watch out exclamation point", "Watch out!"),
+        ("Hi Sam comma the build passed period", "Hi Sam, the build passed."),
+        ("We tested it semicolon it works period", "We tested it; it works."),
+        ("Bring the following colon eggs comma milk comma and bread period",
+         "Bring the following: eggs, milk, and bread."),
+        ("I agree comma of course period", "I agree, of course."),
+        ("Ship it on Friday period", "Ship it on Friday."),
+        ("Let's meet at three period Does that work question mark",
+         "Let's meet at three. Does that work?"),
+        ("First of all comma thank you period", "First of all, thank you."),
+        ("Sure comma of course comma happy to period",
+         "Sure, of course, happy to."),
+        ("If it rains comma we stay in period", "If it rains, we stay in."),
+        ("I spoke to her question mark", "I spoke to her?"),
+        ("It is a well hyphen known fact period", "It is a well-known fact."),
+        ("The total open paren before tax close paren is ten period",
+         "The total (before tax) is ten."),
+        ("Option A semicolon option B period", "Option A; option B."),
+    ],
+)
+def test_a_spoken_mark_is_converted(raw, expected):
+    assert apply_rules(raw, spoken_punctuation=True) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The trial period ends Friday.",
+        "In the period of a week.",
+        "Add a comma after the name.",
+        "The colon cancer screening is due.",
+        "I need a dash of salt.",
+        "The close bracket is missing.",
+        "We are at full stop now.",
+        "Start a new line of products.",
+        "Put a question mark there.",
+        "A comma is missing here.",
+        "That is done. A comma would help.",
+        "You forgot an exclamation mark there.",
+        "Every semicolon in this file is wrong.",
+        "The period of course matters.",
+        "His colon was examined.",
+        "My period started yesterday.",
+        "The notice period is two weeks.",
+        "Our billing period closes on Monday.",
+        "The grace period closed last week.",
+        "A full stop is called a period in America.",
+        "Remove the comma before the quote.",
+        "The open bracket has no match.",
+        "Use an open quote at the start.",
+        "She has a question mark over her head.",
+        "The period end report is late.",
+        "Your semicolon is in the wrong place.",
+        "Any period of downtime is costly.",
+        "It was a period drama set in Bath.",
+        "We waited for a long period, then left.",
+        "The dash of the car is cracked.",
+        "Their exclamation point of choice is red.",
+        "Each colon in the key separates two parts.",
+    ],
+)
+def test_spoken_punctuation_leaves_the_words_in_ordinary_sentences(text):
+    assert apply_rules(text, spoken_punctuation=True) == text
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("Is this working question mark.", "Is this working?"),
+        ("Wait comma what exclamation point.", "Wait, what!"),
+        ("We ship Friday period Then we rest", "We ship Friday. Then we rest"),
+        ("That is final full stop.", "That is final."),
+    ],
+)
+def test_spoken_punctuation_does_not_double_what_was_already_there(raw, expected):
+    assert apply_rules(raw, spoken_punctuation=True) == expected
+
+
+@pytest.mark.parametrize("filler", sorted(DICTATION_FILLERS))
+def test_every_shared_dictation_filler_is_removed(filler):
+    assert apply_rules(f"{filler.capitalize()}, we are done.") == "We are done."
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("that works period then we ship it", "That works. Then we ship it"),
+        ("that is done full stop we can go", "That is done. We can go"),
+        ("that works period I will check", "That works. I will check"),
+        ("That works period. I will check.", "That works. I will check."),
+        ("Ship it period iPhone builds follow", "Ship it. iPhone builds follow"),
+    ],
+)
+def test_a_stop_spoken_in_continuous_speech_is_converted(raw, expected):
+    assert apply_rules(raw, spoken_punctuation=True) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The trial period I mentioned is over.",
+        "Our billing period I think closes soon.",
+        "I am in my trial period",
+        "We saw it during this period",
+        "We had a 30-day period to reply.",
+        "The Jurassic period was warm.",
+        "It was that period when everything changed.",
+        "Use a dash here.",
+        "Add a hyphen after the prefix.",
+        "A hyphen is needed.",
+    ],
+)
+def test_a_mark_named_in_a_sentence_stays_a_word(text):
+    assert apply_rules(text, spoken_punctuation=True) == text
+
+
+@pytest.mark.parametrize("mark", ["comma", "hyphen"])
+def test_an_article_opening_a_new_line_keeps_the_mark_a_word(mark):
+    raw = f"first part new line A {mark} is needed"
+    assert apply_rules(raw, spoken_punctuation=True) == (
+        f"First part\nA {mark} is needed"
+    )
+
+
+def test_millimetres_after_a_comma_are_not_a_hesitation():
+    assert apply_rules("Convert to cm, mm.") == "Convert to cm, mm."
+
+
+@pytest.mark.parametrize("word", ["point", "double", "triple"])
+def test_a_loop_of_a_number_modifier_collapses_in_dictation(word):
+    assert apply_rules(" ".join([word] * 12)) == word.capitalize()

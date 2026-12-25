@@ -34,6 +34,9 @@ _VK_OEM_4_LEFT_BRACKET = 219
 _VK_OEM_6_RIGHT_BRACKET = 221
 _PRESS_MESSAGES = (0x0100, 0x0104)
 _RELEASE_MESSAGES = (0x0101, 0x0105)
+_NAMED_VKS = {"esc": 0x1B}
+_LONGEST_AUTOREPEAT_GAP_SECONDS = 1.2
+_HOOK_EXIT_WAIT_SECONDS = 0.5
 _WINDOWS_KEYS = (inject.VK_LWIN, inject.VK_RWIN)
 _MODIFIER_VKS = {
     0x10: "shift", 0xA0: "shift", 0xA1: "shift",
@@ -72,6 +75,7 @@ class _Binding:
     on_press: Callable[[], object]
     on_release: Callable[[float], object] | None = None
     on_cancel: Callable[[], object] | None = None
+    swallow: Callable[[], bool] | None = None
     armed_at: float | None = None
     cancelled: bool = False
 
@@ -90,6 +94,9 @@ class HotkeyListener:
         self._held: set[str] = set()
         self._physical_modifiers: set[int] = set()
         self._consumed_windows_keys: set[int] = set()
+        self._lifted_by_us: set[int] = set()
+        self._swallowed: dict[int, float] = {}
+        self._delivered: dict[int, float] = {}
         self._bindings: dict[str, _Binding] = {}
         self._lock = threading.Lock()
         if on_switch is not None:
@@ -114,10 +121,25 @@ class HotkeyListener:
     def stop(self) -> None:
         if self._listener is not None:
             self._listener.stop()
+            self._wait_for_the_hook_to_exit(self._listener)
             self._listener = None
         self._held.clear()
         self._physical_modifiers.clear()
         self._consumed_windows_keys.clear()
+        self._lifted_by_us.clear()
+        self._swallowed.clear()
+        self._delivered.clear()
+
+    @staticmethod
+    def _wait_for_the_hook_to_exit(listener) -> None:
+        """Quitting gives up the single-instance lock next, and a second copy
+        must not start while this one still sees every key."""
+        if listener is threading.current_thread():
+            return
+        try:
+            listener.join(_HOOK_EXIT_WAIT_SECONDS)
+        except Exception as error:
+            log.warning("the keyboard hook did not exit cleanly: %s", error_kind(error))
 
     def bind(
         self,
@@ -126,13 +148,17 @@ class HotkeyListener:
         on_press: Callable[[], object],
         on_release: Callable[[float], object] | None = None,
         on_cancel: Callable[[], object] | None = None,
+        swallow: Callable[[], bool] | None = None,
     ) -> None:
-        """Register or replace a binding. ``on_release`` receives how long the
+        """Register or replace a binding. While ``swallow`` returns True, the
+        focused application never sees the chord's key. ``on_release`` receives how long the
         chord was held, so the caller can tell a tap from a hold. Timed with
         perf_counter because monotonic() only ticks every ~15.6 ms on Windows,
         which is coarse against a 400 ms tap threshold."""
         with self._lock:
-            self._bindings[name] = _Binding(chord, on_press, on_release, on_cancel)
+            self._bindings[name] = _Binding(
+                chord, on_press, on_release, on_cancel, swallow
+            )
 
     def unbind(self, name: str) -> None:
         with self._lock:
@@ -166,6 +192,7 @@ class HotkeyListener:
         to Windows without arming or cancelling physical hotkey chords.
         """
         if data.dwExtraInfo == inject.INPUT_TAG:
+            self._watch_our_own_input(message, data.vkCode)
             return False
         if data.dwExtraInfo == inject.WINDOWS_RELEASE_TAG:
             return True
@@ -173,8 +200,14 @@ class HotkeyListener:
         if message in _PRESS_MESSAGES:
             if vk == VK_NONAME:
                 return True
+            self._lifted_by_us.discard(vk)
+            self._forget_missed_releases(pressed=vk)
             if vk not in _MODIFIER_VKS:
                 self._consumed_windows_keys.clear()
+                self._swallow_press(vk)
+                if self._is_altgr_held():
+                    self._cancel_armed()
+                    return False
                 return True
             self._physical_modifiers.add(vk)
             held = {_MODIFIER_VKS[key] for key in self._physical_modifiers}
@@ -189,6 +222,10 @@ class HotkeyListener:
                 )
         elif message in _RELEASE_MESSAGES:
             self._physical_modifiers.discard(vk)
+            self._lifted_by_us.discard(vk)
+            self._delivered.pop(vk, None)
+            if self._swallowed.pop(vk, None) is not None and self._listener is not None:
+                self._listener.suppress_event()
             if vk in self._consumed_windows_keys:
                 self._consumed_windows_keys.discard(vk)
                 listener = self._listener
@@ -201,6 +238,108 @@ class HotkeyListener:
                     return True
                 listener.suppress_event()
         return True
+
+    def _is_altgr_held(self) -> bool:
+        """AltGr is Ctrl plus the right Alt. A key pressed with it is being
+        typed, so it reaches the application and triggers no chord."""
+        held = {_MODIFIER_VKS[key] for key in self._physical_modifiers}
+        return inject.VK_RMENU in self._physical_modifiers and "ctrl" in held
+
+    def _swallow_press(self, vk: int) -> None:
+        """A suppressed event never reaches pynput's callbacks, so the binding
+        is fired from here. A release is only ever suppressed when its press
+        was, or the application would be left holding the key. A press long
+        after the last one is new, its release having been lost."""
+        if self._listener is None:
+            return
+        now = time.monotonic()
+        if now - self._delivered.get(vk, -now) < _LONGEST_AUTOREPEAT_GAP_SECONDS:
+            self._delivered[vk] = now
+            return
+        binding = self._swallowing_binding(vk)
+        wanted = (
+            binding is not None
+            and inject.VK_RMENU not in self._physical_modifiers
+            and self._is_wanted(binding)
+        )
+        repeating = now - self._swallowed.get(vk, -now) < _LONGEST_AUTOREPEAT_GAP_SECONDS
+        if not wanted and not repeating:
+            self._swallowed.pop(vk, None)
+            self._delivered[vk] = now
+            return
+        self._swallowed[vk] = now
+        self._cancel_armed()
+        if wanted:
+            if binding.chord.modifiers & {"alt", "win"}:
+                self._safely(inject.mask_menu_keys)
+            self._safely(binding.on_press)
+        self._listener.suppress_event()
+
+    def _swallowing_binding(self, vk: int) -> _Binding | None:
+        held = {_MODIFIER_VKS[key] for key in self._physical_modifiers}
+        for binding in self._snapshot():
+            key = binding.chord.key
+            if binding.swallow is None or key is None or binding.chord.modifiers != held:
+                continue
+            if vk == _NAMED_VKS.get(key, ord(key.upper()) if len(key) == 1 else None):
+                return binding
+        return None
+
+    @staticmethod
+    def _is_wanted(binding: _Binding) -> bool:
+        try:
+            return binding.swallow()
+        except Exception as error:
+            log.error("hotkey callback failed: %s", error_kind(error))
+            return False
+
+    def _watch_our_own_input(self, message: int, vk: int) -> None:
+        """A paste lifts modifiers the user may still be holding, after which
+        Windows reports them up. Those are not missed releases."""
+        name = _MODIFIER_VKS.get(vk)
+        if name is None:
+            return
+        if message in _PRESS_MESSAGES:
+            self._forget_missed_releases()
+        else:
+            self._lifted_by_us.update(
+                key for key in self._physical_modifiers if _MODIFIER_VKS[key] == name
+            )
+
+    def _forget_missed_releases(self, pressed: int | None = None) -> None:
+        """Win+L, Ctrl+Alt+Del and UAC prompts take key releases away from the
+        hook. Inside the hook, Windows has not yet updated the state of the
+        key being pressed, so only the others can be checked."""
+        stale = {
+            vk
+            for vk in self._physical_modifiers - self._lifted_by_us - {pressed}
+            if not inject.key_is_down(vk)
+        }
+        if not stale:
+            return
+        self._consumed_windows_keys.discard(pressed)
+        self._physical_modifiers -= stale
+        self._consumed_windows_keys -= stale
+        missed = {_MODIFIER_VKS[vk] for vk in stale} - {
+            _MODIFIER_VKS[vk] for vk in self._physical_modifiers
+        }
+        self._held -= missed
+        if pressed is not None and pressed not in _MODIFIER_VKS:
+            self._cancel_armed()
+        for binding in self._snapshot():
+            if binding.chord.modifiers & missed:
+                self._finish(binding)
+
+    def _finish(self, binding: _Binding) -> None:
+        if binding.armed_at is None:
+            return
+        held_seconds = time.perf_counter() - binding.armed_at
+        binding.armed_at = None
+        if binding.cancelled:
+            binding.cancelled = False
+            return
+        if binding.on_release is not None:
+            self._safely(binding.on_release, held_seconds)
 
     def _handle_press(self, key) -> None:
         if getattr(key, "vk", None) == VK_NONAME:
@@ -221,17 +360,8 @@ class HotkeyListener:
             return
         self._held.discard(modifier)
         for binding in self._snapshot():
-            if binding.armed_at is None:
-                continue
-            if self._held == binding.chord.modifiers:
-                continue
-            held_seconds = time.perf_counter() - binding.armed_at
-            binding.armed_at = None
-            if binding.cancelled:
-                binding.cancelled = False
-                continue
-            if binding.on_release is not None:
-                self._safely(binding.on_release, held_seconds)
+            if self._held != binding.chord.modifiers:
+                self._finish(binding)
 
     def _arm_modifier_chords(self) -> None:
         for binding in self._snapshot():
