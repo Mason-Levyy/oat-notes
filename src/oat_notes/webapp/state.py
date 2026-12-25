@@ -54,6 +54,14 @@ def guests_with_lines(session: Session) -> list[str]:
     ]
 
 
+def session_health(session: Session | None) -> dict:
+    """Whether transcription is keeping up with the meeting."""
+    return {
+        "seconds_behind": round(getattr(session, "seconds_behind", 0.0), 1),
+        "dropped_seconds": round(getattr(session, "dropped_seconds", 0.0), 1),
+    }
+
+
 class AppState:
     def __init__(
         self,
@@ -209,6 +217,7 @@ class AppState:
                 "channels": [],
                 "warning": None,
                 "hotkey_bank": 0,
+                **session_health(None),
             }
         return {
             "actives": {
@@ -223,6 +232,7 @@ class AppState:
             "channels": [channel.value for channel in session.channels],
             "warning": session.warning,
             "hotkey_bank": session.hotkey_bank,
+            **session_health(session),
         }
 
     def dictation_status(self) -> dict:

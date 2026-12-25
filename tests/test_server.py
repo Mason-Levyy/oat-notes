@@ -1,3 +1,4 @@
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,8 +9,10 @@ from oat_notes.config import Config
 from oat_notes.enrollment import EnrollmentProgress
 from oat_notes.settings import AppSettings
 from oat_notes.speaker_store import SpeakerStore
-from oat_notes.types import Channel
+from oat_notes.types import Channel, TranscriptSegment
+from oat_notes.webapp import bridge as bridge_module
 from oat_notes.webapp import library, meeting, settings_api
+from oat_notes.webapp.bridge import SessionBridge
 from oat_notes.webapp.handler import is_trusted_request
 from oat_notes.webapp.hub import EventHub
 from oat_notes.webapp.requests import ApiError
@@ -843,3 +846,56 @@ def test_a_session_refusal_to_assign_by_name_reaches_the_browser():
 
     with pytest.raises(ApiError, match="a name is required"):
         meeting.assign_line(state, {"id": 0, "name": ""})
+
+
+def test_a_new_line_carries_how_far_behind_and_how_much_was_dropped():
+    state = AppState(Config(), None)
+    state.session = SimpleNamespace(
+        current_speaker=None, seconds_behind=12.34, dropped_seconds=1.5
+    )
+    published = []
+    state.hub.publish = published.append
+    SessionBridge(state).on_segment(
+        TranscriptSegment("hi", Channel.MIC, 0.0, 1.0), "", 0.0, 1
+    )
+    assert published[-1] == {"type": "health", "seconds_behind": 12.3, "dropped_seconds": 1.5}
+
+
+def test_health_is_published_through_a_stall_and_again_once_it_clears():
+    state = AppState(Config(), None)
+    session = SimpleNamespace(seconds_behind=0.0, dropped_seconds=0.0)
+    state.session = session
+    published = []
+    state.hub.publish = published.append
+    readings = iter([15.0, 16.0, 16.0, 0.0, 0.0])
+
+    def next_reading():
+        behind = next(readings, None)
+        if behind is None:
+            state.session = None
+        else:
+            session.seconds_behind = behind
+
+    SessionBridge(state).watch_health(session, next_reading)
+
+    assert [event["seconds_behind"] for event in published] == [15.0, 16.0, 0.0]
+
+
+def test_a_started_meeting_is_watched_without_any_line_arriving(monkeypatch):
+    monkeypatch.setattr(bridge_module, "HEALTH_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(FakeSession, "seconds_behind", 22.0, raising=False)
+    state = dictation_state()
+    seen = threading.Event()
+    publish = state.hub.publish
+
+    def watch(event):
+        if event == {"type": "health", "seconds_behind": 22.0, "dropped_seconds": 0.0}:
+            seen.set()
+        publish(event)
+
+    state.hub.publish = watch
+    start_meeting_with_fake_session(state, monkeypatch)
+    try:
+        assert seen.wait(timeout=5.0)
+    finally:
+        state.session = None

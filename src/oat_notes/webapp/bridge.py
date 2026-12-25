@@ -5,16 +5,23 @@ inside a call that already holds ``state.lock`` — so nothing here takes it."""
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ..output import format_timestamp
 from ..session import SessionEvents
 from ..types import AttributionSource, Channel, TranscriptSegment
+from .state import session_health
 
 if TYPE_CHECKING:
     from ..line_feed import LineFeed
     from ..pipeline import ProfileLearningUpdate
+    from ..session import Session
     from .state import AppState
+
+HEALTH_POLL_SECONDS = 1.0
 
 
 class SessionBridge:
@@ -24,6 +31,29 @@ class SessionBridge:
     def __init__(self, state: AppState) -> None:
         self._state = state
         self._lines: LineFeed = state.lines
+        self._health = session_health(None)
+        self._health_lock = threading.Lock()
+
+    def publish_health(self) -> None:
+        """Tell the browser how transcription is keeping up, when that changed."""
+        if self._superseded():
+            return
+        with self._health_lock:
+            health = session_health(self._state.session)
+            if health != self._health:
+                self._health = health
+                self._state.hub.publish({"type": "health", **health})
+
+    def watch_health(
+        self,
+        session: Session,
+        pause: Callable[[], object] = lambda: time.sleep(HEALTH_POLL_SECONDS),
+    ) -> None:
+        """Poll for as long as ``session`` is recording: a stalled decode sends
+        no other event."""
+        while self._state.session is session:
+            self.publish_health()
+            pause()
 
     def _superseded(self) -> bool:
         return self._lines is not self._state.lines
@@ -62,6 +92,7 @@ class SessionBridge:
         }
         self._lines.append(line)
         self._state.hub.publish({"type": "line", **line})
+        self.publish_health()
 
     def on_line_cleaned(self, line_id: int, text: str | None) -> None:
         if self._superseded():

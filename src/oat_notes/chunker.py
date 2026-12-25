@@ -1,22 +1,29 @@
 """VAD-driven chunking state machine, pure logic with an injected VAD.
 
 A chunk opens on speech (prepended with pre-roll so word onsets aren't
-clipped), closes after ``silence_split_seconds`` of quiet or force-splits at
-``max_chunk_seconds``; sub-``min_speech_seconds`` blips are dropped. Window
-times re-anchor to each block's capture-time stamp whenever the buffer
-drains, so they follow the session clock rather than sample counts.
+clipped), closes after ``silence_split_seconds`` of quiet or, at
+``max_chunk_seconds``, splits at its quietest recent point and carries the
+remainder forward; sub-``min_speech_seconds`` blips are dropped, but any
+speech continuing a split utterance is kept. Window
+times re-anchor to each block's capture-time stamp, so they follow the
+session clock rather than sample counts. A hole in the stream ends the turn,
+since WASAPI loopback delivers nothing while nothing is playing.
 """
 
 from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
+from itertools import pairwise
 from typing import Protocol
 
 import numpy as np
 
 from .config import Config
 from .types import AudioChunk, Channel
+
+GAP_SECONDS = 0.5
+MAX_DIP_WINDOWS = 3
 
 
 class Vad(Protocol):
@@ -40,26 +47,30 @@ class VadChunker:
         self._window_seconds = vad.window_samples / config.sample_rate
         self._buffer = np.empty(0, dtype=np.float32)
         self._next_sample_time = 0.0
+        self._stream_end: float | None = None
         self._pre_roll: deque[tuple[float, np.ndarray]] = deque(
             maxlen=config.pre_roll_windows
         )
         self._in_speech = False
         self._chunk_windows: list[np.ndarray] = []
+        self._voiced: list[bool] = []
         self._chunk_start = 0.0
-        self._first_speech_time: float | None = None
-        self._last_speech_time: float | None = None
         self._silence_run = 0.0
+        self._continuation = False
         self._next_turn_id = 1
         self._turn_id: int | None = None
 
     def push(self, timestamp: float, samples: np.ndarray) -> list[AudioChunk]:
-        if self._buffer.size == 0:
-            self._next_sample_time = timestamp
+        emitted: list[AudioChunk] = []
+        ended = self.flush_if_quiet(timestamp)
+        if ended is not None:
+            emitted.append(ended)
+        self._stream_end = timestamp + samples.size / self._config.sample_rate
+        self._next_sample_time = timestamp - self._buffer.size / self._config.sample_rate
         self._buffer = np.concatenate(
             [self._buffer, samples.astype(np.float32, copy=False)]
         )
 
-        emitted: list[AudioChunk] = []
         window_size = self._vad.window_samples
         while self._buffer.size >= window_size:
             window = self._buffer[:window_size]
@@ -70,6 +81,21 @@ class VadChunker:
             if chunk is not None:
                 emitted.append(chunk)
         return emitted
+
+    def flush_if_quiet(self, now: float) -> AudioChunk | None:
+        """End the open turn and forget what was buffered once ``now`` is more
+        than ``GAP_SECONDS`` past the last sample received."""
+        if self._stream_end is None or now - self._stream_end <= GAP_SECONDS:
+            return None
+        chunk = None
+        if self._in_speech:
+            self._chunk_windows.append(self._buffer)
+            self._voiced.append(False)
+            chunk = self._finalize()
+        self._buffer = np.empty(0, dtype=np.float32)
+        self._pre_roll.clear()
+        self._stream_end = None
+        return chunk
 
     def flush(self) -> AudioChunk | None:
         """Finalize any in-progress chunk at end of session."""
@@ -82,7 +108,16 @@ class VadChunker:
         and continue a fresh one from the same instant."""
         if not self._in_speech or not self._chunk_windows:
             return None
+        if not any(self._voiced):
+            self._start_next_turn()
+            return None
+        if not self._continuation and not self._enough_speech(self._voiced):
+            return None
         return self._finalize(continue_speech=True)
+
+    def _start_next_turn(self) -> None:
+        self._turn_id = self._next_turn_id
+        self._next_turn_id += 1
 
     def _process_window(
         self, window_time: float, window: np.ndarray
@@ -100,66 +135,113 @@ class VadChunker:
                 self._turn_id = self._next_turn_id
                 self._next_turn_id += 1
             self._chunk_windows = [w for _, w in self._pre_roll]
+            self._voiced = [False] * len(self._chunk_windows)
             self._chunk_start = (
                 self._pre_roll[0][0] if self._pre_roll else window_time
             )
             self._pre_roll.clear()
-            self._first_speech_time = window_time
-            self._last_speech_time = window_time
             self._silence_run = 0.0
             self._chunk_windows.append(window)
+            self._voiced.append(True)
             return None
 
+        if not self._chunk_windows:
+            self._chunk_start = max(self._chunk_start, window_time)
         self._chunk_windows.append(window)
+        self._voiced.append(is_speech)
         if is_speech:
             self._silence_run = 0.0
-            self._last_speech_time = window_time
         else:
             self._silence_run += self._window_seconds
 
-        chunk_duration = (
-            window_time + self._window_seconds - self._chunk_start
-        )
+        chunk_duration = len(self._chunk_windows) * self._window_seconds
         if self._silence_run >= self._config.silence_split_seconds:
             return self._finalize(end_turn=True)
         if chunk_duration >= self._config.max_chunk_seconds:
-            return self._finalize(continue_speech=True, end_turn=False)
+            chunk = self._finalize(
+                continue_speech=True, end_turn=False, keep=self._windows_after_quietest()
+            )
+            carried = len(self._chunk_windows) * self._window_seconds
+            self._chunk_start = max(
+                self._chunk_start, window_time + self._window_seconds - carried
+            )
+            return chunk
         return None
 
+    def _windows_after_quietest(self) -> int:
+        """How many trailing windows to carry forward so the cut lands in the
+        quietest recent neighbourhood; the latest such point wins a tie."""
+        search_seconds = min(
+            self._config.cut_search_seconds, self._config.max_chunk_seconds / 4
+        )
+        count = len(self._chunk_windows)
+        first = max(1, count - max(1, int(search_seconds / self._window_seconds)))
+        energies = {
+            index: float(np.mean(np.square(self._chunk_windows[index])))
+            for index in range(first - 1, count)
+        }
+        loudness = {
+            index: max(energies.get(near, 0.0) for near in (index - 1, index, index + 1))
+            for index in range(first, count)
+        }
+        quietest = min(reversed(loudness), key=loudness.__getitem__)
+        return count - 1 - quietest
+
+    def _enough_speech(self, voiced: list[bool]) -> bool:
+        """Counts the windows heard as speech plus dips of up to
+        ``MAX_DIP_WINDOWS`` between them, so a short word survives a flicker
+        while blips do not add up through longer quiet."""
+        heard = [index for index, is_speech in enumerate(voiced) if is_speech]
+        dips = sum(
+            after - before - 1
+            for before, after in pairwise(heard)
+            if after - before - 1 <= MAX_DIP_WINDOWS
+        )
+        windows = len(heard) + dips
+        return windows * self._window_seconds >= self._config.min_speech_seconds
+
+    def _voiced_span(self, voiced: list[bool]) -> tuple[float, float] | None:
+        """Start and end of the speech in the chunk that begins at
+        ``_chunk_start``."""
+        if not any(voiced):
+            return None
+        first = voiced.index(True)
+        last = len(voiced) - 1 - voiced[::-1].index(True)
+        return (
+            self._chunk_start + first * self._window_seconds,
+            self._chunk_start + (last + 1) * self._window_seconds,
+        )
+
     def _finalize(
-        self, continue_speech: bool = False, end_turn: bool = True
+        self, continue_speech: bool = False, end_turn: bool = True, keep: int = 0
     ) -> AudioChunk | None:
-        samples = np.concatenate(self._chunk_windows)
+        cut = len(self._chunk_windows) - keep
+        samples = np.concatenate(self._chunk_windows[:cut])
         start = self._chunk_start
         end = start + samples.size / self._config.sample_rate
         turn_id = self._turn_id or 0
 
-        speech_span = 0.0
-        if self._first_speech_time is not None and self._last_speech_time is not None:
-            speech_span = (
-                self._last_speech_time
-                + self._window_seconds
-                - self._first_speech_time
-            )
+        speech = self._voiced_span(self._voiced[:cut])
+        speech_start, speech_end = speech or (None, None)
+        speech_span = speech[1] - speech[0] if speech else 0.0
+        wanted = self._enough_speech(self._voiced[:cut]) or (
+            self._continuation and speech is not None
+        )
 
+        self._chunk_windows = self._chunk_windows[cut:]
+        self._voiced = self._voiced[cut:]
+        self._continuation = continue_speech
         if continue_speech:
-            self._chunk_windows = []
             self._chunk_start = end
-            self._first_speech_time = end
-            self._last_speech_time = end
-            self._silence_run = 0.0
             if end_turn:
-                self._turn_id = self._next_turn_id
-                self._next_turn_id += 1
+                self._silence_run = 0.0
+                self._start_next_turn()
         else:
             self._in_speech = False
-            self._chunk_windows = []
-            self._first_speech_time = None
-            self._last_speech_time = None
             self._silence_run = 0.0
             self._turn_id = None
 
-        if speech_span < self._config.min_speech_seconds:
+        if not wanted:
             return None
         return AudioChunk(
             samples=samples,
@@ -169,4 +251,6 @@ class VadChunker:
             turn_id=turn_id,
             turn_end=end_turn,
             speech_seconds=speech_span,
+            speech_start=speech_start,
+            speech_end=speech_end,
         )

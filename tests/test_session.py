@@ -6,9 +6,12 @@ import numpy as np
 import pytest
 
 from oat_notes.attribution import Speaker
+from oat_notes.clock import SessionClock
+from oat_notes.config import Config
 from oat_notes.output import MeetingLog
-from oat_notes.pipeline import ProfileLearningUpdate
-from oat_notes.session import Session
+from oat_notes.pipeline import Pipeline, ProfileLearningUpdate
+from oat_notes.session import Session, SessionEvents
+from oat_notes.transcriber import NO_HINTS, Transcriber, TranscriptionHints
 from oat_notes.types import Channel, TranscriptSegment
 from oat_notes.unknown_turns import MEMORY_LIMIT, UnknownTurn
 
@@ -22,6 +25,7 @@ def bare_session():
     session.hotkey_bank = 0
     session.roster = []
     session._cleanup = None
+    session._vocabulary = ()
     session._unknown_turns = {}
     session._options = SimpleNamespace(speaker_store=None)
     session._events = SimpleNamespace(on_hotkey_bank=lambda bank: None)
@@ -844,3 +848,89 @@ def test_the_raw_line_is_shown_before_cleanup_sees_it():
     session._handle_segment(TranscriptSegment("um hi", Channel.MIC, 0.0, 1.0), 0.1)
 
     assert order == ["shown", "cleanup"]
+
+
+def test_meeting_hotwords_are_the_vocabulary_and_the_named_people_present():
+    session = bare_session()
+    session._vocabulary = (("pree ya", "Priya Raman"),)
+    session.roster = [
+        Speaker("Mason"),
+        Speaker("Guest 1"),
+        Speaker("Gone", active=False),
+        Speaker("Priya Raman"),
+    ]
+    session.guest_indices = [1]
+    assert session._hints().hotwords == "Mason, Priya Raman"
+
+
+def test_meeting_hotwords_are_capped_at_whole_entries():
+    session = bare_session()
+    session._vocabulary = tuple((f"h{i}", f"Productname{i:03d}") for i in range(100))
+    session.roster, session.guest_indices = [], []
+    hotwords = session._hints().hotwords
+    assert len(hotwords) <= 400
+    assert hotwords.endswith(("0", "1", "2", "3", "4", "5", "6", "7", "8", "9"))
+    assert all(len(word) == len("Productname000") for word in hotwords.split(", "))
+
+
+def test_vocabulary_substitutions_reach_the_saved_meeting_line():
+    session = bare_session()
+    session._vocabulary = (("pree ya", "Priya"),)
+    session._manual_override_pending = {}
+    session._cleanup = None
+    session._label_channels = False
+    session._unknown_turns = {}
+    session.log = MeetingLog(label_channels=False)
+    heard = []
+    session._events = SessionEvents(
+        on_segment=lambda segment, *rest: heard.append(segment.text)
+    )
+    session._handle_segment(
+        TranscriptSegment("ask pree ya", Channel.MIC, 0.0, 1.0, turn_end=False), 0.0
+    )
+    assert heard == ["ask Priya"]
+
+
+def test_the_pipeline_hands_meeting_hints_to_the_transcriber():
+    seen = []
+
+    class Listening(Transcriber):
+        def transcribe(self, chunk, hints=NO_HINTS):
+            seen.append(hints.hotwords)
+            return TranscriptSegment("ok", chunk.channel, chunk.start, chunk.end)
+
+    pipeline = Pipeline(
+        Config(),
+        SessionClock(),
+        Listening(),
+        lambda *_: None,
+        vad_factory=lambda: SimpleNamespace(
+            window_samples=512, speech_probability=lambda window: 1.0
+        ),
+        hints=lambda: TranscriptionHints(hotwords="Priya"),
+    )
+    pipeline.start()
+    pipeline.frame_queue.put((Channel.MIC, 0.0, np.zeros(512 * 20, dtype=np.float32)))
+    pipeline.finish()
+    assert seen == ["Priya"]
+
+
+@pytest.mark.parametrize(
+    "said", ["Um.", "um um", "Um, um."]
+)
+def test_a_line_the_vocabulary_empties_is_not_written(said):
+    session = bare_session()
+    session._vocabulary = (("um", ""),)
+    session._manual_override_pending = {}
+    session._label_channels = False
+    session.log = MeetingLog(label_channels=False)
+    heard = []
+    session._events = SimpleNamespace(
+        on_segment=lambda *line: heard.append(line),
+        on_attribution=lambda *args: None,
+    )
+
+    session._handle_segment(TranscriptSegment(said, Channel.MIC, 0.0, 1.0), 0.0)
+
+    assert heard == []
+    assert session.log.add(TranscriptSegment("next", Channel.MIC, 1.0, 2.0)) == 0

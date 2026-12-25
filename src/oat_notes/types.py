@@ -40,6 +40,8 @@ class AudioChunk:
     turn_end: bool = True
     manual_speaker_index: int | None = None
     speech_seconds: float | None = None
+    speech_start: float | None = None
+    speech_end: float | None = None
 
     @property
     def duration(self) -> float:

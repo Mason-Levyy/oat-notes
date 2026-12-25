@@ -347,3 +347,17 @@ def test_spoken_quotes_parens_and_dashes():
         "the total open paren before tax close paren is ten", spoken_punctuation=True
     ) == "The total (before tax) is ten"
     assert apply_rules("a dash b", spoken_punctuation=True) == "A-b"
+
+
+def test_a_correct_transcript_is_not_expanded_a_second_time():
+    vocabulary = (("oat", "Oat Notes"), ("notes", "Oat Notes"), ("sherpa", "sherpa-onnx"))
+    text = "Oat Notes uses sherpa-onnx, and oat notes is new."
+    assert apply_vocabulary(text, vocabulary) == (
+        "Oat Notes uses sherpa-onnx, and Oat Notes is new."
+    )
+    assert apply_vocabulary("oat and sherpa", vocabulary) == "Oat Notes and sherpa-onnx"
+
+
+def test_repeated_digits_survive_dictation_cleanup():
+    assert apply_rules("my pin is 0 0 0 7") == "My pin is 0 0 0 7"
+    assert apply_rules("dial five five five") == "Dial five five five"

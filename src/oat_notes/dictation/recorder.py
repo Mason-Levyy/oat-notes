@@ -187,19 +187,14 @@ class UtteranceRecorder:
         text = segment.text.strip()
         if text:
             self._pieces.append(Piece(text, self._pause_before(chunk)))
-        self._speech_resumes_at = chunk.end if chunk.turn_end else None
+        self._speech_resumes_at = chunk.speech_end if chunk.turn_end else None
 
     def _pause_before(self, chunk: AudioChunk) -> float:
-        """Silence between the last speech and this chunk's first speech. A
-        chunk closed by silence carries ``silence_split_seconds`` of quiet at
-        its tail, and the next opens with pre-roll, so both are given back."""
-        if self._speech_resumes_at is None:
+        """Silence between the last speech and this chunk's first speech; zero
+        for the first chunk and after a forced split."""
+        if self._speech_resumes_at is None or chunk.speech_start is None:
             return 0.0
-        boundary_quiet = (
-            self._config.silence_split_seconds
-            + self._config.pre_roll_windows * self._config.window_seconds
-        )
-        return max(0.0, chunk.start - self._speech_resumes_at + boundary_quiet)
+        return max(0.0, chunk.speech_start - self._speech_resumes_at)
 
     def _hints(self) -> TranscriptionHints:
         """What was just said, so Whisper continues the sentence rather than

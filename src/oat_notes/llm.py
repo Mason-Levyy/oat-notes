@@ -86,6 +86,7 @@ class LlmEngine:
             ),
             device,
             "language model",
+            model_dir,
         )
 
     @classmethod

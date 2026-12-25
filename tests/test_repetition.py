@@ -1,3 +1,5 @@
+import pytest
+
 from oat_notes.repetition import collapse_repeated_runs
 
 
@@ -54,3 +56,64 @@ def test_lines_are_collapsed_independently():
 def test_empty_and_whitespace_are_left_alone():
     assert collapse_repeated_runs("") == ""
     assert collapse_repeated_runs("   ") == "   "
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    [
+        "The code is five five five one two",
+        "My pin is 0 0 0 7",
+        "call 555 555 555 now",
+        "it's twenty-one twenty-one twenty-one",
+        "I don't know, I don't know if it works",
+        "no, no, no, that's wrong",
+    ],
+)
+def test_digits_and_ordinary_repeats_are_left_alone(spoken):
+    assert collapse_repeated_runs(spoken) == spoken
+
+
+def test_a_loop_that_mentions_a_number_still_collapses():
+    sentence = "We need 5 more seats."
+    assert collapse_repeated_runs(" ".join([sentence] * 6)) == sentence
+
+
+def test_a_long_phrase_said_twice_is_a_loop():
+    phrase = "and that is what we decided on"
+    assert collapse_repeated_runs(f"{phrase} {phrase}") == phrase
+
+
+@pytest.mark.parametrize(
+    "looped, collapsed",
+    [
+        ("oh, oh, oh, oh", "oh,"),
+        ("Oh, oh, oh, oh, oh, oh, oh, oh.", "Oh,"),
+        ("and then oh oh oh oh oh it broke", "and then oh it broke"),
+    ],
+)
+def test_a_loop_of_oh_collapses(looped, collapsed):
+    assert collapse_repeated_runs(looped) == collapsed
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    [
+        "oh, oh, oh",
+        "five oh oh oh oh",
+        "oh oh oh oh seven",
+        "extension 4 oh oh oh oh",
+        "one one one one",
+    ],
+)
+def test_oh_as_a_digit_and_other_numbers_survive(spoken):
+    assert collapse_repeated_runs(spoken) == spoken
+
+
+@pytest.mark.parametrize("word", ["point", "double", "triple"])
+def test_a_loop_of_a_number_modifier_alone_collapses(word):
+    assert collapse_repeated_runs(" ".join([word] * 30)) == word
+
+
+def test_a_spoken_number_with_a_point_is_left_alone():
+    said = "five point five point five point five"
+    assert collapse_repeated_runs(said) == said

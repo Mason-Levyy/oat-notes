@@ -812,7 +812,7 @@ body {
         </div>
 
         <h3 class="pixel subhead">VOCABULARY</h3>
-        <div class="hint">Names transcription keeps getting wrong.</div>
+        <div class="hint">Names transcription keeps getting wrong. Used in meetings as well as dictation, so what you write here can appear in a saved transcript.</div>
         <div class="compact-row">
           <input type="text" id="vocabulary-heard" placeholder="Heard as">
           <input type="text" id="vocabulary-written" placeholder="Write instead">
@@ -2005,6 +2005,26 @@ function renderRecovery(paths) {
     `RECOVERED ${paths.length} UNSAVED TRANSCRIPT${plural} &#9654; ${paths.map(escapeHtml).join("<br>")}`;
 }
 
+const BEHIND_WARNING_SECONDS = 10;
+let healthShown = "";
+
+function healthWarning(health) {
+  const behind = Math.round(health.seconds_behind || 0);
+  const dropped = Math.ceil(health.dropped_seconds || 0);
+  const warnings = [];
+  if (behind >= BEHIND_WARNING_SECONDS) warnings.push(`TRANSCRIPTION IS ${behind}S BEHIND`);
+  if (dropped > 0) warnings.push(`${dropped}S OF AUDIO DROPPED`);
+  return warnings.join(" · ");
+}
+
+function renderHealth() {
+  const warning = state.recording ? healthWarning(state) : "";
+  const line = $("statusline");
+  if (warning) line.textContent = warning;
+  else if (healthShown && line.textContent === healthShown) line.textContent = "";
+  healthShown = warning;
+}
+
 function applyState(s) {
   const previousEnrollment = state.enrollment;
   const previousProfileLearning = state.profile_learning;
@@ -2084,6 +2104,7 @@ function applyState(s) {
   renderSettings();
   renderInfo();
   renderNotes();
+  renderHealth();
 }
 
 $("setup").onsubmit = (event) => {
@@ -2515,6 +2536,10 @@ events.onmessage = (message) => {
         }
       }, 2500);
     }
+  } else if (event.type === "health") {
+    state.seconds_behind = event.seconds_behind;
+    state.dropped_seconds = event.dropped_seconds;
+    renderHealth();
   } else if (event.type === "note") {
     addNoteEntry(event);
   } else if (event.type === "dictation") {

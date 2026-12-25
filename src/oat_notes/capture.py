@@ -1,6 +1,6 @@
 """WASAPI capture (mic or loopback). The PortAudio callback only stamps,
 converts, and enqueues; devices that refuse 16 kHz are captured at their
-native rate and linearly resampled, which is adequate for speech ASR."""
+native rate and resampled."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pyaudiowpatch as pyaudio
 
 from .clock import SessionClock
 from .config import Config
+from .resample import StreamResampler
 from .types import Channel
 
 FrameBlock = tuple[Channel, float, np.ndarray]
@@ -33,6 +34,7 @@ class AudioCapture:
         self._frame_queue = frame_queue
         self._stream: pyaudio.Stream | None = None
         self.dropped_blocks = 0
+        self._resampler: StreamResampler | None = None
 
         if device_index is None:
             device_info = pa.get_default_input_device_info()
@@ -50,6 +52,11 @@ class AudioCapture:
         except OSError:
             self._capture_rate = self._device_default_rate
             self._stream = self._open_stream(self._capture_rate)
+        self._resampler = (
+            StreamResampler(self._capture_rate, self._config.sample_rate)
+            if self._capture_rate != self._config.sample_rate
+            else None
+        )
         self._stream.start_stream()
 
     def stop(self) -> None:
@@ -79,19 +86,14 @@ class AudioCapture:
         samples = np.frombuffer(in_data, dtype=np.float32)
         if self._device_channels > 1:
             samples = samples.reshape(-1, self._device_channels).mean(axis=1)
-        if self._capture_rate != self._config.sample_rate:
-            samples = _resample(samples, self._capture_rate, self._config.sample_rate)
+        if self._resampler is not None:
+            lead, samples = self._resampler.process(samples)
+            block_start += lead
         try:
             self._frame_queue.put_nowait((self.channel, block_start, samples))
         except queue.Full:
             self.dropped_blocks += 1
         return (None, pyaudio.paContinue)
-
-
-def _resample(samples: np.ndarray, from_rate: int, to_rate: int) -> np.ndarray:
-    target_length = round(samples.size * to_rate / from_rate)
-    positions = np.linspace(0, samples.size - 1, target_length)
-    return np.interp(positions, np.arange(samples.size), samples).astype(np.float32)
 
 
 def find_default_loopback(pa: pyaudio.PyAudio) -> dict | None:

@@ -314,7 +314,7 @@ let state = {}, sessionEpoch = null;
 const noop = () => {};
 const showSaving = noop, renderRecovery = noop, showSaveFailure = noop, setRecording = noop,
   closeLinePicker = noop, renderBackfill = noop, renderSettings = noop, renderInfo = noop,
-  renderNotes = noop, escapeHtml = (text) => text;
+  renderNotes = noop, renderHealth = noop, escapeHtml = (text) => text;
 """
     source = stubs + function_source("applyState") + """
 applyState({ pending_backfill: [], save_failed: true, save_error: "transcript not saved: full" });

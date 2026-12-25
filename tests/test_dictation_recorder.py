@@ -295,3 +295,16 @@ def test_reopening_the_audio_host_terminates_then_opens_a_fresh_one(monkeypatch)
     recorder.prepare()
     recorder.reopen_audio_host()
     assert events == ["open 0", "terminate 0", "open 2"]
+
+
+def test_a_breath_is_still_a_breath_with_the_shipped_settings():
+    config = Config()
+    recorder = UtteranceRecorder(
+        config,
+        CountingTranscriber(["So I think.", "We should ship."]),
+        vad=EnergyFakeVad(),
+    )
+    split = int(config.dictation_silence_split_seconds / config.window_seconds) + 1
+    recorder.start_worker()
+    feed(recorder, [speech(20), silence(split), speech(20), silence(split)])
+    assert recorder.stop() == "So I think we should ship."

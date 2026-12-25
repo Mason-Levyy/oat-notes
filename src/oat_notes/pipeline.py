@@ -11,12 +11,12 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 
 from .attribution import Attributor
-from .chunker import Vad, VadChunker
+from .chunker import GAP_SECONDS, Vad, VadChunker
 from .clock import SessionClock
 from .config import Config
 from .log import error_kind
@@ -26,7 +26,7 @@ from .speaker_id import (
     SpeakerChangeGate,
     SpeakerResolver,
 )
-from .transcriber import Transcriber
+from .transcriber import NO_HINTS, Transcriber, TranscriptionHints
 from .types import AttributionSource, AudioChunk, Channel, ProfileState, TranscriptSegment
 from .vad import SileroVad
 
@@ -129,7 +129,9 @@ class Pipeline:
         speaker_resolver: SpeakerResolver | None = None,
         speaker_tracking_sink: TrackingSink | None = None,
         profile_learning_sink: ProfileLearningSink | None = None,
+        hints: Callable[[], TranscriptionHints] | None = None,
     ) -> None:
+        self._hints = hints
         self._config = config
         self._clock = clock
         self._transcriber = transcriber
@@ -140,7 +142,8 @@ class Pipeline:
         self._profile_learning_sink = profile_learning_sink
         self._channels = channels
         self.frame_queue: queue.Queue = queue.Queue(maxsize=512)
-        self._chunk_queue: queue.Queue = queue.Queue(maxsize=64)
+        self._chunk_queue: queue.Queue = queue.Queue()
+        self._transcribing_since: float | None = None
         self._tracking_lock = threading.Lock()
         self._blocks_chunked = 0
         self._chunks_done = 0
@@ -240,6 +243,12 @@ class Pipeline:
             self._tracking_thread.start()
         if self._profile_thread is not None:
             self._profile_thread.start()
+
+    @property
+    def seconds_behind(self) -> float:
+        """Age of the oldest audio still waiting to become text."""
+        since = self._transcribing_since
+        return 0.0 if since is None else max(0.0, self._clock.now() - since)
 
     def finish(self) -> bool:
         """Signal end of input and wait for as long as queued audio is still
@@ -615,10 +624,23 @@ class Pipeline:
         if chunk.turn_end:
             self._manual_turns.pop(key, None)
 
+    def _flush_quiet_channels(self, now: float) -> None:
+        for chunker in self._chunkers.values():
+            chunk = chunker.flush_if_quiet(now)
+            if chunk is not None:
+                self._queue_chunk(chunk)
+
     def _run_chunker(self) -> None:
         try:
-            while (block := self._next(self.frame_queue)) is not None:
+            while not self._abandoned.is_set():
                 try:
+                    try:
+                        block = self.frame_queue.get(timeout=GAP_SECONDS)
+                    except queue.Empty:
+                        self._flush_quiet_channels(self._clock.now())
+                        continue
+                    if block is None:
+                        break
                     self._chunk_block(block)
                 except Exception as error:
                     log.error("audio chunking failed: %s", error_kind(error))
@@ -668,7 +690,8 @@ class Pipeline:
             if block.speaker_index is not None:
                 self._pending_manual[block.channel] = block.speaker_index
         else:
-            channel, timestamp, samples = block
+            channel, timestamp, samples = cast("tuple[Channel, float, np.ndarray]", block)
+            self._flush_quiet_channels(timestamp)
             for chunk in self._chunkers[channel].push(timestamp, samples):
                 self._queue_chunk(chunk)
 
@@ -680,7 +703,8 @@ class Pipeline:
             return
         while (item := self._next(tracking_queue)) is not None:
             try:
-                self._track_chunk(*item, resolver, sink)
+                generation, chunk = item
+                self._track_chunk(generation, chunk, resolver, sink)
             except Exception as error:
                 log.error("speaker tracking failed: %s", error_kind(error))
 
@@ -760,15 +784,24 @@ class Pipeline:
             )
         )
 
+    def _transcribe(self, chunk: AudioChunk) -> TranscriptSegment:
+        hints = self._hints() if self._hints is not None else NO_HINTS
+        if hints == NO_HINTS:
+            return self._transcriber.transcribe(chunk)
+        return self._transcriber.transcribe(chunk, hints)
+
     def _run_worker(self) -> None:
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="speaker-id") as pool:
             while (chunk := self._next(self._chunk_queue)) is not None:
                 if self._abandoned.is_set():
                     break
+                self._transcribing_since = chunk.end
                 try:
                     self._transcribe_chunk(chunk, pool)
                 except Exception as error:
                     log.error("delivering a transcript line failed: %s", error_kind(error))
+                finally:
+                    self._transcribing_since = None
                 self._chunks_done += 1
             else:
                 if not self._abandoned.is_set():
@@ -785,7 +818,7 @@ class Pipeline:
         except Exception as error:
             log.error("speaker recognition failed: %s", error_kind(error))
         try:
-            segment = self._transcriber.transcribe(chunk)
+            segment = self._transcribe(chunk)
         except Exception as error:
             log.error("transcription failed: %s", error_kind(error))
             return

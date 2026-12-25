@@ -84,3 +84,30 @@ def test_openvino_hints_match_the_loaded_device(monkeypatch, device):
             "initial_prompt": "The first sentence.", "hotwords": "Mason"
         }
     ]
+
+
+def segment(text, no_speech_prob, avg_logprob):
+    return types.SimpleNamespace(
+        text=text, no_speech_prob=no_speech_prob, avg_logprob=avg_logprob
+    )
+
+
+def test_faster_whisper_bounds_its_retries_and_keeps_every_segment_it_is_given(monkeypatch):
+    class Scored(FakeWhisperModel):
+        def transcribe(self, samples, **options):
+            self.calls.append(options)
+            return iter(
+                [
+                    segment(" Thank you.", 0.9, -0.8),
+                    segment(" quiet but clear", 0.9, -0.3),
+                    segment(" mumbled speech", 0.2, -1.4),
+                ]
+            ), None
+
+    monkeypatch.setitem(
+        sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=Scored)
+    )
+    transcriber = FasterWhisperTranscriber(Config())
+
+    assert transcriber.transcribe(chunk()).text == "Thank you. quiet but clear mumbled speech"
+    assert transcriber._model.calls[0]["temperature"] == [0.0, 0.2, 0.4]
