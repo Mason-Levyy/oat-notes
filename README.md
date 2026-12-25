@@ -123,7 +123,7 @@ Settings → **DICTATION** changes the chords, activation style, insertion metho
 the app again while it's running opens the UI on that instance.
 
 Two Windows caveats worth knowing: a non-elevated app cannot send input to an
-elevated window, so dictating into an admin console silently does nothing; and
+elevated window, so dictating into an admin console reports an error instead; and
 chords Windows reserves (Ctrl+Win+D, Ctrl+Win+arrows) cancel the recording
 rather than starting one.
 

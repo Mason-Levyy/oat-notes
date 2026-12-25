@@ -11,6 +11,9 @@ from pathlib import Path
 
 import pytest
 
+from fake_win32 import FakeWin32
+from oat_notes import inject
+
 ROOT = Path(__file__).parents[1]
 PACKAGE = ROOT / "src" / "oat_notes"
 
@@ -69,6 +72,18 @@ def test_dictation_stays_out_of_clipboard_history():
     source = (PACKAGE / "inject.py").read_text(encoding="utf-8")
     assert "ExcludeClipboardContentFromMonitorProcessing" in source
     assert "CanIncludeInClipboardHistory" in source
+
+
+def test_every_dictation_clipboard_write_is_excluded_from_history(monkeypatch):
+    """Including the restore: what it puts back may be a password, or an
+    earlier dictation."""
+    win32 = FakeWin32().install(monkeypatch)
+    win32.put_text("hunter2")
+    inject.paste_text("dictated")
+    assert win32.is_private()
+    win32.fire_timers()
+    assert win32.text() == "hunter2"
+    assert win32.is_private()
 
 
 def test_captured_words_are_never_logged():
