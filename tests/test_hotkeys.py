@@ -1,9 +1,13 @@
 import time
+from dataclasses import replace
+from itertools import permutations
 from types import SimpleNamespace
 
 import pytest
 
 from oat_notes import inject
+from oat_notes.config import Config
+from oat_notes.dictation.controller import DictationController
 from oat_notes.hotkeys import DIGIT, Chord, HotkeyListener
 
 
@@ -480,3 +484,87 @@ def test_a_letter_and_a_digit_chord_share_modifiers_without_colliding():
     press_chord(listener, FakeKey(char="z"), (CTRL, ALT))
     assert switched == [1]
     assert replayed == [True]
+
+
+def make_controller_on_a_listener(monkeypatch):
+    monkeypatch.setattr(inject, "foreground_window", lambda: 1)
+    monkeypatch.setattr(inject, "inject", lambda text, **kwargs: None)
+    seen = []
+
+    class Recorder:
+        speech_seconds = 0.0
+        running = False
+
+        def start(self):
+            self.running = True
+
+        def release(self):
+            self.running = False
+            return SimpleNamespace(finish=lambda: "hello", problem=None)
+
+        def cancel(self):
+            self.running = False
+
+    controller = DictationController(
+        Config(), format_text=lambda text, email: (seen.append(email) or text, "text")
+    )
+    controller._recorder = Recorder()
+    listener = HotkeyListener()
+    controller.bind(listener)
+
+    def drain():
+        while not controller._commands.empty():
+            controller._dispatch(controller._commands.get_nowait())
+
+    return controller, listener, seen, drain
+
+
+@pytest.mark.parametrize("order", list(permutations((CTRL, SHIFT, WIN))))
+def test_the_email_chord_works_in_any_press_order(monkeypatch, order):
+    controller, listener, seen, drain = make_controller_on_a_listener(monkeypatch)
+    controller._recorder.speech_seconds = 5.0
+    for key in order:
+        listener._handle_press(key)
+    drain()
+    time.sleep(0.01)
+    controller.options = replace(controller.options, tap_seconds=0.0)
+    for key in order:
+        listener._handle_release(key)
+    drain()
+    assert seen == [True]
+    assert controller._recorder.running is False
+
+
+@pytest.mark.parametrize("release_order", list(permutations((CTRL, SHIFT, WIN))))
+@pytest.mark.parametrize("order", list(permutations((CTRL, SHIFT, WIN))))
+def test_stopping_a_latched_recording_never_restarts_it(
+    monkeypatch, order, release_order
+):
+    controller, listener, seen, drain = make_controller_on_a_listener(monkeypatch)
+    for keys in ((order, release_order), (order, release_order)):
+        for key in keys[0]:
+            listener._handle_press(key)
+        for key in keys[1]:
+            listener._handle_release(key)
+        drain()
+    assert len(seen) == 1
+    assert controller._recorder.running is False
+
+
+def test_the_wider_chord_is_timed_from_the_first_one():
+    listener, events = make_dictation_listener()
+    held = []
+    listener.bind(
+        "email",
+        Chord.of(("ctrl", "shift", "win")),
+        on_press=lambda: None,
+        on_release=held.append,
+    )
+    listener._handle_press(CTRL)
+    listener._handle_press(WIN)
+    time.sleep(0.02)
+    listener._handle_press(SHIFT)
+    listener._handle_release(SHIFT)
+    listener._handle_release(WIN)
+    assert held[0] >= 0.02
+    assert phases(events) == ["press"]

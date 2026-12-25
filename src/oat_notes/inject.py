@@ -433,7 +433,7 @@ def _replace_clipboard(
         raise
 
 
-def _wait_for_paste_target() -> None:
+def wait_for_paste_target() -> None:
     """Ctrl+V only queues the paste, so the clipboard must not change until the
     target has had the restore delay to read it."""
     remaining = _restore_state.target_reads_by - time.monotonic()
@@ -446,7 +446,7 @@ def write_clipboard_text(text: str, private: bool = True) -> None:
     replaces any pending restore, so the copy is what stays."""
     _require_windows()
     with _clipboard_lock:
-        _wait_for_paste_target()
+        wait_for_paste_target()
         _write_or_restore(text, private)
         _drop_pending()
 
@@ -581,7 +581,7 @@ def paste_text(text: str, restore_clipboard: bool = True) -> None:
     if not text:
         return
     with _clipboard_lock:
-        _wait_for_paste_target()
+        wait_for_paste_target()
         original = _original_to_restore() if restore_clipboard else []
         _write_or_restore(text, True, original)
         _drop_pending()
@@ -623,7 +623,7 @@ def flush_pending_restore() -> None:
     with _clipboard_lock:
         if _restore_state.pending is None:
             return
-        _wait_for_paste_target()
+        wait_for_paste_target()
         pending = _drop_pending()
         _restore(pending.original, pending.sequence)
 
@@ -700,7 +700,7 @@ def inject(
     _require_windows()
     if not text:
         return
-    _wait_for_paste_target()
+    wait_for_paste_target()
     release_modifiers()
     if _blocked_by_elevation(hwnd or foreground_window()):
         raise InjectionError(
