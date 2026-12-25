@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from ctypes import wintypes
+from dataclasses import dataclass
 
 from .log import error_kind
 
@@ -24,30 +25,85 @@ VK_CONTROL = 0x11
 VK_MENU = 0x12
 VK_LWIN = 0x5B
 VK_RWIN = 0x5C
+VK_LSHIFT = 0xA0
+VK_RSHIFT = 0xA1
+VK_LCONTROL = 0xA2
+VK_RCONTROL = 0xA3
+VK_LMENU = 0xA4
+VK_RMENU = 0xA5
 VK_V = 0x56
 VK_NONAME = 0xFC
 INPUT_TAG = 0x4F41544E
 WINDOWS_RELEASE_TAG = 0x4F415452
 
-_CHORD_MODIFIER_KEYS = (VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN)
+_CHORD_MODIFIER_KEYS = (
+    VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU,
+    VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN,
+)
+_EXTENDED_KEYS = (VK_RCONTROL, VK_RMENU)
+_MENU_OPENING_KEYS = (VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN)
 
 _INPUT_KEYBOARD = 1
+_KEYEVENTF_EXTENDEDKEY = 0x0001
 _KEYEVENTF_KEYUP = 0x0002
 
+_CF_DIB = 8
 _CF_UNICODETEXT = 13
+_CF_HDROP = 15
+_CF_DIBV5 = 17
 _GMEM_MOVEABLE = 0x0002
+
+# Formats whose handle is not an HGLOBAL (GDI objects, metafiles, owner-drawn
+# and private ranges), so copying their bytes would restore a dangling handle.
+# CF_DIB still carries images.
+_UNCOPYABLE_FORMATS = frozenset(
+    {2, 3, 9, 14, 0x80, 0x82, 0x83, 0x8E, *range(0x200, 0x400)}
+)
+# OLE's pointers back into the source application: stale once replayed.
+_OLE_FORMATS = ("DataObject", "Ole Private Data")
+_EXCLUDE_FROM_MONITORS = "ExcludeClipboardContentFromMonitorProcessing"
+_CAN_INCLUDE_IN_HISTORY = "CanIncludeInClipboardHistory"
+_SNAPSHOT_LIMIT_BYTES = 128 * 1024 * 1024
+_SNAPSHOT_SECONDS = 0.5
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TOKEN_QUERY = 0x0008
+_TOKEN_ELEVATION = 20
+_ERROR_ACCESS_DENIED = 5
 
 _MODIFIER_WAIT_SECONDS = 0.25
 _MODIFIER_POLL_SECONDS = 0.01
-_CLIPBOARD_RESTORE_SECONDS = 0.35
+_CLIPBOARD_RESTORE_SECONDS = 1.0
 _CLIPBOARD_OPEN_ATTEMPTS = 10
 _CLIPBOARD_RETRY_SECONDS = 0.02
 
 _IS_WINDOWS = sys.platform == "win32"
 _user32 = ctypes.WinDLL("user32", use_last_error=True) if _IS_WINDOWS else None
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if _IS_WINDOWS else None
+_advapi32 = ctypes.WinDLL("advapi32", use_last_error=True) if _IS_WINDOWS else None
+_last_error = getattr(ctypes, "get_last_error", lambda: 0)
+
+_Formats = list[tuple[int, bytes]]
+
+
+@dataclass(eq=False)
+class _PendingRestore:
+    """The user's clipboard, waiting to replace the dictation that carries
+    ``sequence``."""
+
+    original: _Formats
+    sequence: int
+    timer: threading.Timer | None = None
+
+
+@dataclass
+class _RestoreState:
+    pending: _PendingRestore | None = None
+    target_reads_by: float = 0.0
+
 
 _clipboard_lock = threading.Lock()
+_restore_state = _RestoreState()
 
 
 class _MouseInput(ctypes.Structure):
@@ -92,7 +148,7 @@ class INPUT(ctypes.Structure):
 
 
 class InjectionError(RuntimeError):
-    pass
+    changed_clipboard = False
 
 
 def _declare_prototypes() -> None:
@@ -130,6 +186,10 @@ def _declare_prototypes() -> None:
     _user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
     _user32.RegisterClipboardFormatW.restype = wintypes.UINT
     _user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+    _user32.EnumClipboardFormats.restype = wintypes.UINT
+    _user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+    _user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+    _user32.GetClipboardSequenceNumber.argtypes = []
 
     _kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
     _kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
@@ -139,6 +199,27 @@ def _declare_prototypes() -> None:
     _kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
     _kernel32.GlobalFree.restype = wintypes.HGLOBAL
     _kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    _kernel32.GlobalSize.restype = ctypes.c_size_t
+    _kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _kernel32.GetCurrentProcess.argtypes = []
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _advapi32.OpenProcessToken.restype = wintypes.BOOL
+    _advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)
+    ]
+    _advapi32.GetTokenInformation.restype = wintypes.BOOL
+    _advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+    ]
 
 
 if _IS_WINDOWS:
@@ -161,9 +242,9 @@ def restore_foreground(hwnd: int) -> bool:
     """Put focus back, reporting whether it actually worked.
 
     Windows refuses SetForegroundWindow from a process that is not already in
-    front, and it fails silently. Attaching to the target's input queue lifts
-    that restriction, which is what makes this work when Search or Start has
-    stolen focus mid-dictation.
+    front, and it fails silently. Attaching to the input queue of the window
+    that is in front lifts that restriction, which is what makes this work
+    when Search or Start has stolen focus mid-dictation.
     """
     _require_windows()
     if not hwnd:
@@ -175,23 +256,27 @@ def restore_foreground(hwnd: int) -> bool:
     if foreground_window() == hwnd:
         return True
 
-    target = _user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), None)
-    ours = _kernel32.GetCurrentThreadId()
-    if not target or target == ours:
+    front = foreground_window()
+    if not front:
         return False
-    _user32.AttachThreadInput(ours, target, True)
+    holder = _user32.GetWindowThreadProcessId(wintypes.HWND(front), None)
+    ours = _kernel32.GetCurrentThreadId()
+    if not holder or holder == ours:
+        return False
+    _user32.AttachThreadInput(ours, holder, True)
     try:
         _user32.SetForegroundWindow(wintypes.HWND(hwnd))
     finally:
-        _user32.AttachThreadInput(ours, target, False)
+        _user32.AttachThreadInput(ours, holder, False)
     return foreground_window() == hwnd
 
 
 def _key_input(vk: int, up: bool = False, tag: int = INPUT_TAG) -> INPUT:
     event = INPUT(type=_INPUT_KEYBOARD)
-    event.ki = _KeyboardInput(
-        wVk=vk, wScan=0, dwFlags=_KEYEVENTF_KEYUP if up else 0, time=0, dwExtraInfo=tag
-    )
+    flags = _KEYEVENTF_KEYUP if up else 0
+    if vk in _EXTENDED_KEYS:
+        flags |= _KEYEVENTF_EXTENDEDKEY
+    event.ki = _KeyboardInput(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=tag)
     return event
 
 
@@ -216,7 +301,9 @@ def held_modifiers() -> list[int]:
 
 def release_modifiers(timeout: float = _MODIFIER_WAIT_SECONDS) -> None:
     """Wait for the user to lift the chord, then force up what is left. Only
-    genuinely-held keys are released: a spurious Win keyup pops the Start menu."""
+    genuinely-held keys are released: a spurious Win keyup pops the Start menu.
+    Each side is named, because a generic keyup only lifts the left key, and a
+    lone Alt or Win release is masked so it opens no menu."""
     _require_windows()
     deadline = time.perf_counter() + timeout
     while time.perf_counter() < deadline:
@@ -226,7 +313,7 @@ def release_modifiers(timeout: float = _MODIFIER_WAIT_SECONDS) -> None:
     stuck = held_modifiers()
     if stuck:
         events = [_key_input(vk, up=True) for vk in stuck]
-        if VK_LWIN in stuck or VK_RWIN in stuck:
+        if any(vk in _MENU_OPENING_KEYS for vk in stuck):
             events = _menu_mask_inputs() + events
         _send(events)
 
@@ -256,22 +343,26 @@ def _open_clipboard() -> None:
     raise InjectionError("could not open the clipboard")
 
 
-def _global_text(text: str) -> int:
-    encoded = text.encode("utf-16-le") + b"\x00\x00"
-    handle = _kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(encoded))
+def _global_bytes(data: bytes) -> int:
+    handle = _kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(data))
     if not handle:
         raise InjectionError("could not allocate clipboard memory")
     pointer = _kernel32.GlobalLock(handle)
     if not pointer:
         _kernel32.GlobalFree(handle)
         raise InjectionError("could not lock clipboard memory")
-    ctypes.memmove(pointer, encoded, len(encoded))
+    ctypes.memmove(pointer, data, len(data))
     _kernel32.GlobalUnlock(handle)
     return handle
 
 
-def _hand_ownership_to_clipboard(clipboard_format: int, handle: int) -> None:
-    _user32.SetClipboardData(clipboard_format, handle)
+def _set_clipboard_data(clipboard_format: int, data: bytes) -> None:
+    """The clipboard owns the handle only if SetClipboardData succeeds."""
+    handle = _global_bytes(data)
+    if not _user32.SetClipboardData(clipboard_format, handle):
+        error = _last_error()
+        _kernel32.GlobalFree(handle)
+        raise InjectionError(f"could not write the clipboard (error {error})")
 
 
 def read_clipboard_text() -> str | None:
@@ -296,74 +387,301 @@ def read_clipboard_text() -> str | None:
         _user32.CloseClipboard()
 
 
+def _registered_format(name: str) -> int:
+    fmt = _user32.RegisterClipboardFormatW(name)
+    if not fmt:
+        raise InjectionError("could not register a clipboard format")
+    return fmt
+
+
 def _mark_private() -> None:
-    """Keep dictated text out of Win+V history and cloud clipboard sync."""
-    fmt = _user32.RegisterClipboardFormatW(
-        "ExcludeClipboardContentFromMonitorProcessing"
-    )
-    if fmt:
-        _hand_ownership_to_clipboard(
-            fmt, _kernel32.GlobalAlloc(_GMEM_MOVEABLE, 1)
-        )
-    fmt = _user32.RegisterClipboardFormatW("CanIncludeInClipboardHistory")
-    if fmt:
-        handle = _kernel32.GlobalAlloc(_GMEM_MOVEABLE, 4)
-        pointer = _kernel32.GlobalLock(handle)
-        if pointer:
-            ctypes.memmove(pointer, (0).to_bytes(4, "little"), 4)
-            _kernel32.GlobalUnlock(handle)
-            _hand_ownership_to_clipboard(fmt, handle)
+    """Keep the contents out of Win+V history and cloud clipboard sync."""
+    _set_clipboard_data(_registered_format(_EXCLUDE_FROM_MONITORS), b"\0")
+    _set_clipboard_data(_registered_format(_CAN_INCLUDE_IN_HISTORY), bytes(4))
+
+
+def _replace_clipboard(
+    formats: _Formats, private: bool, only_if_sequence: int | None = None
+) -> None:
+    """Swap the clipboard contents. The exclusion marks go on first, so a
+    failure part way never leaves unmarked text behind. With
+    ``only_if_sequence``, a clipboard that changed since is left alone. A
+    format that is refused does not stop the ones after it, and a failure says
+    whether the clipboard was changed before it."""
+    _open_clipboard()
+    before = _user32.GetClipboardSequenceNumber()
+    try:
+        try:
+            if only_if_sequence is not None and before != only_if_sequence:
+                return
+            if not _user32.EmptyClipboard():
+                raise InjectionError("could not empty the clipboard")
+            if private:
+                _mark_private()
+            refused = None
+            for clipboard_format, data in formats:
+                try:
+                    _set_clipboard_data(clipboard_format, data)
+                except InjectionError as error:
+                    refused = error
+            if refused is not None:
+                raise refused
+        finally:
+            _user32.CloseClipboard()
+    except InjectionError as error:
+        error.changed_clipboard = _user32.GetClipboardSequenceNumber() != before
+        raise
+
+
+def _wait_for_paste_target() -> None:
+    """Ctrl+V only queues the paste, so the clipboard must not change until the
+    target has had the restore delay to read it."""
+    remaining = _restore_state.target_reads_by - time.monotonic()
+    if remaining > 0:
+        time.sleep(remaining)
 
 
 def write_clipboard_text(text: str, private: bool = True) -> None:
+    """Copy text because the user asked to. It waits for a paste in flight and
+    replaces any pending restore, so the copy is what stays."""
     _require_windows()
-    _open_clipboard()
+    with _clipboard_lock:
+        _wait_for_paste_target()
+        _write_or_restore(text, private)
+        _drop_pending()
+
+
+def _write_or_restore(text: str, private: bool, original: _Formats | None = None) -> None:
+    """Write the text. A write that fails after changing the clipboard puts
+    back ``original``, or what a pending restore was holding."""
+    pending = _restore_state.pending
+    if pending and _user32.GetClipboardSequenceNumber() == pending.sequence:
+        original = pending.original
     try:
-        _user32.EmptyClipboard()
-        _hand_ownership_to_clipboard(_CF_UNICODETEXT, _global_text(text))
-        if private:
-            _mark_private()
+        _write_text(text, private)
+    except InjectionError as error:
+        if error.changed_clipboard:
+            _drop_pending()
+            if original:
+                _restore(original)
+        raise
+
+
+def _unicode_text(text: str) -> bytes:
+    lines = text.replace("\r\n", "\n").replace("\r", "\n")
+    return lines.replace("\n", "\r\n").encode("utf-16-le") + b"\x00\x00"
+
+
+def _sequence_of_write(text: str) -> int | None:
+    """The sequence number of the write of ``text``, or None when something
+    else has been copied since. The number is read before the contents, so a
+    copy landing between the two cannot pass for ours."""
+    sequence = _user32.GetClipboardSequenceNumber()
+    try:
+        _open_clipboard()
+    except InjectionError:
+        return sequence
+    try:
+        handle = _user32.GetClipboardData(_CF_UNICODETEXT)
+        current = _read_global(handle, sys.maxsize) if handle else None
     finally:
         _user32.CloseClipboard()
+    if current is None or not current.startswith(_unicode_text(text)):
+        return None
+    return sequence
+
+
+def _write_text(text: str, private: bool = True) -> None:
+    _replace_clipboard([(_CF_UNICODETEXT, _unicode_text(text))], private)
+
+
+def _read_global(handle: int, limit: int) -> bytes | None:
+    size = _kernel32.GlobalSize(handle)
+    if not size or size > limit:
+        return None
+    pointer = _kernel32.GlobalLock(handle)
+    if not pointer:
+        return None
+    try:
+        return ctypes.string_at(pointer, size)
+    finally:
+        _kernel32.GlobalUnlock(handle)
+
+
+def _snapshot_clipboard() -> _Formats:
+    """Every clipboard format that can be copied byte for byte.
+
+    A format that is not plain memory, cannot be read, or would push the total
+    past the size limit is left out. Reading a format can make its owner render
+    it, so text, files and bitmaps are read first and no further format is
+    started after the time limit. When nothing can be saved the result is
+    empty and the dictation simply stays on the clipboard, still excluded from
+    history and sync.
+    """
+    _open_clipboard()
+    try:
+        skipped = {
+            _user32.RegisterClipboardFormatW(name)
+            for name in (
+                *_OLE_FORMATS, _EXCLUDE_FROM_MONITORS, _CAN_INCLUDE_IN_HISTORY
+            )
+        } | _UNCOPYABLE_FORMATS
+        listed: list[int] = []
+        clipboard_format = _user32.EnumClipboardFormats(0)
+        while clipboard_format:
+            if clipboard_format not in skipped:
+                listed.append(clipboard_format)
+            clipboard_format = _user32.EnumClipboardFormats(clipboard_format)
+        first = (_CF_UNICODETEXT, _CF_HDROP, _CF_DIB, _CF_DIBV5)
+        saved: dict[int, bytes] = {}
+        remaining = _SNAPSHOT_LIMIT_BYTES
+        deadline = time.monotonic() + _SNAPSHOT_SECONDS
+        for wanted in sorted(
+            listed,
+            key=lambda fmt: first.index(fmt) if fmt in first else len(first),
+        ):
+            if wanted not in first and time.monotonic() >= deadline:
+                break
+            handle = _user32.GetClipboardData(wanted)
+            data = _read_global(handle, remaining) if handle else None
+            if data is not None:
+                saved[wanted] = data
+                remaining -= len(data)
+        return [(fmt, saved[fmt]) for fmt in listed if fmt in saved]
+    finally:
+        _user32.CloseClipboard()
+
+
+def _drop_pending() -> _PendingRestore | None:
+    pending, _restore_state.pending = _restore_state.pending, None
+    if pending is not None and pending.timer is not None:
+        pending.timer.cancel()
+    return pending
+
+
+def _original_to_restore() -> _Formats:
+    """What the next restore should put back. While our last dictation is
+    still on the clipboard, that is what preceded it, not the dictation."""
+    pending = _restore_state.pending
+    if pending and _user32.GetClipboardSequenceNumber() == pending.sequence:
+        return pending.original
+    return _snapshot_clipboard()
 
 
 def paste_text(text: str, restore_clipboard: bool = True) -> None:
     """Put the text on the clipboard and send Ctrl+V.
 
-    The previous clipboard text is put back shortly afterwards. The delay is
-    unavoidable — the target app reads the clipboard asynchronously — so the
-    restore is best-effort, and only text contents can be preserved.
+    The previous clipboard contents are put back shortly afterwards, unless
+    something else was copied meanwhile. The delay is unavoidable — the target
+    app reads the clipboard asynchronously — so the restore is best-effort.
+    The restored contents are always excluded from history and sync, because
+    they may be a password that was excluded when it was copied.
     """
     _require_windows()
     if not text:
         return
     with _clipboard_lock:
-        previous = read_clipboard_text() if restore_clipboard else None
-        write_clipboard_text(text)
-        release_modifiers()
-        _send(
-            [
-                _key_input(VK_CONTROL),
-                _key_input(VK_V),
-                _key_input(VK_V, up=True),
-                _key_input(VK_CONTROL, up=True),
-            ]
-        )
-    if previous is not None:
-        timer = threading.Timer(
-            _CLIPBOARD_RESTORE_SECONDS, _restore_clipboard, args=(previous,)
-        )
-        timer.name = "clipboard-restore"
-        timer.daemon = True
-        timer.start()
+        _wait_for_paste_target()
+        original = _original_to_restore() if restore_clipboard else []
+        _write_or_restore(text, True, original)
+        _drop_pending()
+        pending = None
+        sequence = _sequence_of_write(text) if original else None
+        if sequence is not None:
+            pending = _PendingRestore(original, sequence)
+            _restore_state.pending = pending
+        try:
+            release_modifiers()
+            _send(
+                [
+                    _key_input(VK_CONTROL),
+                    _key_input(VK_V),
+                    _key_input(VK_V, up=True),
+                    _key_input(VK_CONTROL, up=True),
+                ]
+            )
+        finally:
+            _restore_state.target_reads_by = (
+                time.monotonic() + _CLIPBOARD_RESTORE_SECONDS
+            )
+            if pending is not None:
+                _schedule_restore(pending)
 
 
-def _restore_clipboard(previous: str) -> None:
+def _schedule_restore(pending: _PendingRestore) -> None:
+    pending.timer = threading.Timer(
+        _CLIPBOARD_RESTORE_SECONDS, _restore_clipboard, args=(pending,)
+    )
+    pending.timer.name = "clipboard-restore"
+    pending.timer.daemon = True
+    pending.timer.start()
+
+
+def flush_pending_restore() -> None:
+    """Restore the user's clipboard without waiting for the timer, for use at
+    quit. It still lets a paste in flight finish reading first."""
+    with _clipboard_lock:
+        if _restore_state.pending is None:
+            return
+        _wait_for_paste_target()
+        pending = _drop_pending()
+        _restore(pending.original, pending.sequence)
+
+
+def _restore(original: _Formats, only_if_sequence: int | None = None) -> None:
     try:
-        with _clipboard_lock:
-            write_clipboard_text(previous, private=False)
+        _replace_clipboard(original, True, only_if_sequence)
     except Exception as error:
         log.warning("could not restore the clipboard: %s", error_kind(error))
+
+
+def _restore_clipboard(pending: _PendingRestore) -> None:
+    with _clipboard_lock:
+        if pending is not _restore_state.pending:
+            return
+        _restore_state.pending = None
+        _restore(pending.original, pending.sequence)
+
+
+def _token_is_elevated(process: int) -> bool | None:
+    """None when it cannot be told. Windows may refuse a non-elevated caller
+    the token of an elevated process, so access denied counts as elevated."""
+    token = wintypes.HANDLE()
+    if not _advapi32.OpenProcessToken(process, _TOKEN_QUERY, ctypes.byref(token)):
+        return True if _last_error() == _ERROR_ACCESS_DENIED else None
+    try:
+        elevated = wintypes.DWORD()
+        returned = wintypes.DWORD()
+        if not _advapi32.GetTokenInformation(
+            token,
+            _TOKEN_ELEVATION,
+            ctypes.byref(elevated),
+            ctypes.sizeof(elevated),
+            ctypes.byref(returned),
+        ):
+            return None
+        return bool(elevated.value)
+    finally:
+        _kernel32.CloseHandle(token)
+
+
+def _blocked_by_elevation(hwnd: int) -> bool:
+    """Whether UIPI will silently swallow input sent to this window."""
+    if not hwnd or _token_is_elevated(_kernel32.GetCurrentProcess()) is not False:
+        return False
+    pid = wintypes.DWORD()
+    _user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+    if not pid.value:
+        return False
+    process = _kernel32.OpenProcess(
+        _PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value
+    )
+    if not process:
+        return _last_error() == _ERROR_ACCESS_DENIED
+    try:
+        return _token_is_elevated(process) is True
+    finally:
+        _kernel32.CloseHandle(process)
 
 
 def inject(
@@ -375,14 +693,20 @@ def inject(
     pasting. Something else has focus — Search or Start, usually — and typing
     a dictation into it is worse than not typing it at all.
 
-    A non-elevated process cannot send input to an elevated window, so
-    dictating into an admin console silently does nothing. That is Windows
-    UIPI, not something this can work around.
+    A non-elevated process cannot send input to an elevated window, and
+    Windows reports success while discarding it (UIPI), so that case raises
+    too.
     """
     _require_windows()
     if not text:
         return
+    _wait_for_paste_target()
     release_modifiers()
+    if _blocked_by_elevation(hwnd or foreground_window()):
+        raise InjectionError(
+            "that window runs as administrator — text kept, use the replay"
+            " shortcut elsewhere"
+        )
     if hwnd and not restore_foreground(hwnd):
         raise InjectionError(
             "another window took focus — text kept, use the replay shortcut"

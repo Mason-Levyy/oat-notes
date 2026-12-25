@@ -8,7 +8,8 @@ oat-notes runs entirely on-device. Its security promises are:
   disables that.
 - The web UI binds to `127.0.0.1` only and rejects requests whose
   `Host`/`Origin` headers name anything else.
-- Dictation writes to the clipboard with Win+V history and cloud sync excluded.
+- Dictation writes to the clipboard with Win+V history and cloud sync excluded,
+  including when it puts your previous clipboard contents back.
 
 A bug that breaks any of these is a security issue, even if nothing "attacks"
 anything.

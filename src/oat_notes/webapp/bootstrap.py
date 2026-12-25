@@ -17,6 +17,7 @@ from ..config import Config
 from ..dictation.controller import DictationController
 from ..dictation.phases import DictationPhase
 from ..hotkeys import HotkeyListener
+from ..inject import flush_pending_restore
 from ..log import error_kind
 from ..output import recover_journals
 from ..overlay import Overlay
@@ -257,6 +258,7 @@ def serve(config: Config, args: argparse.Namespace, open_browser: bool = True) -
     exit_backstop()
     instance.release()
     dictation.stop()
+    flush_pending_restore()
     hotkey_listener.stop()
     if state.session is not None:
         meeting.stop_session(state, {})
