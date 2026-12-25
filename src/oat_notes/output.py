@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import TextIO
 
 from .types import Channel, TranscriptSegment
 
@@ -26,9 +28,16 @@ def _stem_for(started_at: datetime, name: str) -> str:
     return f"{slugify(name)}_{started_at:%Y-%m-%d_%H%M}"
 
 
+def _force_to_disk(handle: TextIO) -> None:
+    """``flush`` only hands the text to the operating system, which a power
+    cut can still lose; ``fsync`` waits until the drive has it."""
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
 class TranscriptJournal:
     """Append-only crash-safety log for one meeting. Each finalized line is
-    flushed to disk as it lands so a crash or power loss keeps whatever was
+    forced to disk as it lands so a crash or power loss keeps whatever was
     said; the file is deleted on a clean save. Written from both the
     transcription worker (lines) and the UI thread (notes), so appends are
     locked."""
@@ -44,7 +53,7 @@ class TranscriptJournal:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
                 self._handle = self._path.open("a", encoding="utf-8")
             self._handle.write(line + "\n")
-            self._handle.flush()
+            _force_to_disk(self._handle)
 
     def close(self, delete: bool = False) -> None:
         with self._lock:
@@ -213,7 +222,9 @@ class MeetingLog:
             ]
         entries.sort(key=lambda entry: entry[0])
         lines = [line for _, line in entries]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with path.open("w", encoding="utf-8") as transcript:
+            transcript.write("\n".join(lines) + "\n")
+            _force_to_disk(transcript)
         if self._journal is not None:
             self._journal.close(delete=True)
         return path

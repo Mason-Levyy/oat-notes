@@ -173,6 +173,27 @@ def test_journal_flushes_lines_and_notes_as_they_land(tmp_path):
     )
 
 
+def test_each_line_and_the_transcript_are_forced_to_disk(tmp_path, monkeypatch):
+    """The journal must still exist when the transcript is synced, or a power
+    cut in between would lose both."""
+    path = journal_path_for(tmp_path, datetime(2026, 7, 9, 14, 30), "meeting")
+    synced = []
+
+    def record(descriptor):
+        synced.append(path.read_text(encoding="utf-8") if path.exists() else None)
+
+    monkeypatch.setattr("oat_notes.output.os.fsync", record)
+    log = MeetingLog(label_channels=False, journal=TranscriptJournal(path))
+    log.add(segment("first", 1.0))
+    log.add_note(2.0, "second")
+    log.save(tmp_path, datetime(2026, 7, 9, 14, 30))
+    assert synced == [
+        "[00:00:01] first\n",
+        "[00:00:01] first\n[00:00:02] NOTE: second\n",
+        "[00:00:01] first\n[00:00:02] NOTE: second\n",
+    ]
+
+
 def test_save_removes_the_journal(tmp_path):
     path = journal_path_for(tmp_path, datetime(2026, 7, 9, 14, 30), "meeting")
     log = MeetingLog(label_channels=False, journal=TranscriptJournal(path))
