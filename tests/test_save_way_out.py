@@ -8,6 +8,7 @@ from oat_notes import pipeline as pipeline_module
 from oat_notes import session as session_module
 from oat_notes.config import Config
 from oat_notes.output import MeetingLog, TranscriptJournal, recover_journals
+from oat_notes.speaker_store import SpeakerStore
 from oat_notes.types import Channel, TranscriptSegment
 from oat_notes.webapp import bootstrap, meeting
 from oat_notes.webapp.requests import ApiError
@@ -220,3 +221,24 @@ def test_a_start_failure_names_its_cause(monkeypatch, error, expected):
     assert expected in message
     assert ("microphone" in message) is isinstance(error, session_module.MicrophoneError)
     assert "secret words" not in message
+
+
+def test_saving_again_reuses_the_person_the_failed_attempt_created(tmp_path):
+    store = SpeakerStore(tmp_path / "speakers.db")
+    state = AppState(Config(), transcriber=object(), speaker_store=store)
+    session = FakeSession()
+    session.persist_guest = lambda name, speaker_id: None
+    state.session = session
+    meeting.stop_session(state, {})
+    body = {"renames": {}, "guest_profiles": {"Guest 1": {"name": "Jordan"}}}
+    working = session.save
+    session.save = unsaveable().save
+    with pytest.raises(ApiError, match="not saved"):
+        meeting.finalize(state, body)
+
+    session.save = working
+    meeting.finalize(state, body)
+
+    assert state.awaiting_backfill is None
+    assert session.saved_calls == [{"Guest 1": "Jordan"}]
+    assert [profile.name for profile in store.list_speakers()] == ["Jordan"]

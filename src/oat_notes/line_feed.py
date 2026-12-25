@@ -29,6 +29,7 @@ class LineFeed:
 
     def add_note(self, note: Line) -> None:
         with self._lock:
+            note["id"] = len(self._notes)
             self._notes.append(note)
 
     def drop(self, line_id: int) -> bool:

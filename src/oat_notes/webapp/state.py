@@ -159,7 +159,7 @@ class AppState:
                 "save_failed": self.save_failed,
                 "save_error": self.save_error,
                 "speakers": [
-                    self._speaker_status(index, speaker, session)
+                    self.speaker_status(index, speaker, session)
                     for index, speaker in enumerate(self.roster)
                 ],
                 "pending_backfill": (
@@ -188,7 +188,7 @@ class AppState:
             report.update(self._session_status(session))
             return report
 
-    def _speaker_status(self, index: int, speaker: Speaker, session: Session | None) -> dict:
+    def speaker_status(self, index: int, speaker: Speaker, session: Session | None) -> dict:
         profile_state, enrollment_seconds = "untrained", 0.0
         if session is not None:
             profile_state, enrollment_seconds = session.profile_status(index)

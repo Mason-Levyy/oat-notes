@@ -318,6 +318,13 @@ class Session:
         self.hotkey_bank = max(0, self.hotkey_bank + direction)
         self._events.on_hotkey_bank(self.hotkey_bank)
 
+    def show_bank_of(self, index: int) -> None:
+        """Page to the hotkey bank that holds this roster member."""
+        slot = self.roster[index].hotkey_slot or 0
+        direction = slot // HOTKEYS_PER_BANK - self.hotkey_bank
+        if direction:
+            self.page_hotkeys(direction)
+
     def add_guest(self) -> int:
         """Create a placeholder speaker mid-meeting and switch to them.
 

@@ -1,3 +1,5 @@
+import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 HTML = (
@@ -23,15 +25,12 @@ def test_live_roster_highlights_only_the_current_speaker():
     assert 'Object.prototype.hasOwnProperty.call(event, "active_speaker")' in HTML
 
 
-def test_transcript_prepends_newest_lines_and_preserves_scrolled_reading():
-    assert "const anchor = cursor ? cursor.nextSibling : screen.firstChild;" in HTML
-    assert "screen.insertBefore(div, anchor);" in HTML
-    assert "else screen.scrollTop += screen.scrollHeight - previousHeight;" in HTML
+def test_the_live_cursor_sits_at_the_top_of_the_transcript():
     assert "$(\"screen\").insertBefore(cursor, $(\"screen\").firstChild);" in HTML
 
 
 def test_cleanup_updates_lines_in_place_with_a_toggle():
-    assert 'event.type === "line_update"' in HTML
+    assert 'new Set(["line", "line_update", "line_drop"])' in HTML
     assert 'event.type === "line_drop"' in HTML
     assert "div.dataset.lineId = line.id" in HTML
     assert 'id="cleanup"' in HTML
@@ -117,7 +116,7 @@ def test_a_pending_hotkey_choice_survives_background_state_updates():
     assert "let editingShortcut = null;" in HTML
     assert "let shortcutDraft = [];" in HTML
     assert "shortcutDraft = shortcutChord(shortcut);" in HTML
-    assert "editingShortcut = null;\n    shortcutDraft = [];\n    applyState(result);" in HTML
+    assert "editingShortcut = null;\n    shortcutDraft = [];\n    refreshState()" in HTML
 
 
 def test_roster_instructions_are_a_disclosure_rather_than_permanent_copy():
@@ -206,7 +205,7 @@ def test_dictation_card_edits_are_not_clobbered_by_status_events():
     assert "if (!dictationDirty) {" in HTML
     assert "dictationDirty = true;" in HTML
     submit = HTML[HTML.index('$("dictation-form").onsubmit'):]
-    assert submit.index("dictationDirty = false;") < submit.index("applyState(result);")
+    assert submit.index("dictationDirty = false;") < submit.index("refreshState()")
 
 
 def test_dictation_save_sends_every_field_it_owns():
@@ -326,7 +325,7 @@ def test_info_is_pinned_to_the_bottom_of_the_rail():
 
 
 def test_roster_controls_stay_inside_the_rail():
-    assert ".chip-row .chip { flex: 1 1 200px; width: auto; min-width: 0; }" in HTML
+    assert ".chip-row .chip { flex: 1 1 150px; width: auto; min-width: 0; }" in HTML
     assert ".chip-row { display: flex; flex-wrap: wrap;" in HTML
     assert "position: relative; z-index: 1;" in HTML
 
@@ -382,8 +381,8 @@ def test_naming_a_guest_in_the_roster_also_identifies_them():
 
 def test_the_inline_name_editor_survives_a_repaint():
     assert "let speakerDraft" in HTML
-    assert "let speakerCaret" in HTML
-    assert "input.setSelectionRange(caret, caret);" in HTML
+    assert "keepFocus(drawPlayers);" in HTML
+    assert 'input.dataset.focus = "speaker-name";' in HTML
 
 
 def test_a_poisoned_voice_profile_can_be_reset_without_ending_the_meeting():
@@ -398,7 +397,7 @@ def test_an_unknown_line_can_be_put_on_someone_by_clicking_it():
     assert 'assignLine({ id: lineId, index })' in HTML
     assert '{ speaker: { name: "Unknown" }, index: null }' in HTML
     assert ".line-picker" in HTML
-    assert "div.tabIndex = 0;" in HTML
+    assert "div.tabIndex = linesEditable ? 0 : -1;" in HTML
 
 
 def test_a_new_person_can_be_named_right_from_the_line():
@@ -412,7 +411,8 @@ def test_a_new_person_can_be_named_right_from_the_line():
 def test_the_line_picker_survives_a_status_repaint():
     assert '$("screen").appendChild(picker);' in HTML
     assert "function anchorLinePicker()" in HTML
-    assert "if (s.recording) anchorLinePicker();" in HTML
+    assert "if (!s.recording) {\n    closeLinePicker();" in HTML
+    assert "  anchorLinePicker();\n}" in HTML
 
 
 def test_relabelling_a_line_keeps_its_click_hint():
@@ -421,8 +421,99 @@ def test_relabelling_a_line_keeps_its_click_hint():
 
 
 def test_an_automatically_named_line_needs_no_new_browser_code():
-    assert 'event.type === "line_update"' in HTML
-    assert "div.innerHTML = lineHtml(event);" in HTML
+    assert 'new Set(["line", "line_update", "line_drop"])' in HTML
+    assert "paintLine(div, event);" in HTML
+
+
+def test_start_end_and_save_sit_in_the_pinned_footer_of_the_rail():
+    for button in ("start-btn", "stop-btn", "discard-btn", "finalize-btn"):
+        before = HTML[: HTML.index(f'id="{button}"')]
+        footer = before.rindex('<div class="rail-foot">')
+        assert "</div>" not in before[footer:], button
+    assert re.search(r"\.rail-head, \.rail-foot \{ position: sticky", HTML)
+
+
+def css_colour(value: str) -> str:
+    variable = re.fullmatch(r"var\((--[\w-]+)\)", value)
+    if variable:
+        value = re.search(rf"{variable[1]}: (#[0-9A-Fa-f]+);", HTML)[1]
+    digits = value.lstrip("#")
+    return digits if len(digits) == 6 else "".join(d * 2 for d in digits)
+
+
+def contrast(first: str, second: str) -> float:
+    def luminance(colour: str) -> float:
+        channels = [int(css_colour(colour)[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+        linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    light, dark = sorted((luminance(first), luminance(second)), reverse=True)
+    return (light + 0.05) / (dark + 0.05)
+
+
+def declared(selector: str, prop: str) -> str:
+    rule = re.search(rf"\n{re.escape(selector)} \{{([^}}]*)\}}", HTML)
+    assert rule, selector
+    return re.search(rf"(?<![\w-]){prop}: ([^;]+);", rule[1])[1].split()[-1]
+
+
+def test_small_text_meets_wcag_aa_contrast():
+    for selector, background in (
+        (".status-grid .value.warn", "var(--paper)"),
+        (".mini.danger", "var(--paper)"),
+        (".settings-message.error", "#fff"),
+        (".settings-message.saved", "#fff"),
+        (".profile-pill.ready", "var(--paper)"),
+        (".statusline .saved", "var(--paper)"),
+        (".history-row .email-tag", "var(--paper)"),
+        (".screen .empty", "var(--screen)"),
+        (".line .t", "var(--screen)"),
+        (".dictation-status.failed", "var(--screen)"),
+        (".setup-roster-row.untrained, .setup-roster-row.learning", "#d2d0ca"),
+    ):
+        assert contrast(declared(selector, "color"), background) >= 4.5, selector
+    for selector in (".btn.stop", ".dictation-status.live"):
+        assert contrast("#fff", declared(selector, "background")) >= 4.5, selector
+
+
+def test_focus_rings_stand_out_from_what_is_behind_them():
+    rings = re.findall(r"focus[^{}]*\{[^}]*outline: \d+px solid (var\(--[\w-]+\))", HTML)
+    assert rings and set(rings) == {"var(--ink)", "var(--screen-hi)"}
+    assert contrast("var(--ink)", "var(--paper)") >= 3
+    assert contrast("var(--screen-hi)", "var(--screen)") >= 3
+
+
+def test_the_transcript_is_announced_once_not_as_a_live_region():
+    assert '<div class="screen" id="screen">' in HTML
+    assert 'id="announcer" aria-live="polite"' in HTML
+
+
+def test_the_not_connected_notice_is_outside_every_view_that_can_be_hidden():
+    class Ancestors(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack, self.found = [], None
+
+        def handle_starttag(self, tag, attrs):
+            if tag in ("meta", "link", "input", "br", "img"):
+                return
+            self.stack.append(dict(attrs).get("id"))
+            if self.stack[-1] == "offline":
+                self.found = self.stack[:-1]
+
+        def handle_endtag(self, tag):
+            if self.stack:
+                self.stack.pop()
+
+    parser = Ancestors()
+    parser.feed(HTML)
+    views = {"meeting-view", "dictation-view", "settings-view", "info-view"}
+    assert parser.found is not None and not views & set(parser.found)
+
+
+def test_the_offline_body_state_does_not_share_a_class_with_the_banner():
+    assert 'class="offline-banner pixel" id="offline"' in HTML
+    assert not re.search(r"\n\.offline \{", HTML)
 
 
 def test_a_saving_meeting_cannot_be_ended_twice():

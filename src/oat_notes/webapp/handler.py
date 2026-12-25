@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler
 from importlib import resources
 
 from ..log import error_kind
-from . import library, meeting, settings_api
+from . import library, meeting, settings_api, transcript_api
 from .requests import ApiError, Body
 from .state import AppState
 
@@ -20,8 +20,15 @@ log = logging.getLogger(__name__)
 
 PostHandler = Callable[[AppState, Body], dict]
 
+SECURITY_HEADERS = (
+    ("X-Frame-Options", "DENY"),
+    ("Content-Security-Policy", "frame-ancestors 'none'"),
+    ("X-Content-Type-Options", "nosniff"),
+)
+
 MAX_BODY_BYTES = 1_000_000
-EVENT_KEEPALIVE_SECONDS = 15.0
+EVENT_KEEPALIVE_SECONDS = 5.0
+KEEPALIVE_EVENT = {"type": "ping"}
 UNEXPECTED_ERROR = "something went wrong: check the oat-notes log"
 
 ASSETS = {
@@ -52,6 +59,9 @@ POST_ROUTES: dict[str, PostHandler] = {
     "/api/hotkey_bank": meeting.page_hotkeys,
     "/api/finalize": meeting.finalize,
     "/api/give_up_save": meeting.give_up_save,
+    "/api/transcript/copy": transcript_api.copy_transcript,
+    "/api/transcript/open": transcript_api.open_transcript,
+    "/api/transcript/folder": transcript_api.open_transcript_folder,
     "/api/settings": settings_api.update_settings,
     "/api/dictation/toggle": settings_api.toggle_dictation,
     "/api/dictation/history/clear": settings_api.clear_dictation_history,
@@ -90,6 +100,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *log_args) -> None:
         pass
+
+    def end_headers(self) -> None:
+        for name, value in SECURITY_HEADERS:
+            self.send_header(name, value)
+        super().end_headers()
 
     def _send(self, status: HTTPStatus, body: bytes, content_type: str) -> None:
         self.send_response(status)
@@ -172,18 +187,20 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def _serve_events(self) -> None:
+        subscriber = self.state.hub.subscribe()
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        subscriber = self.state.hub.subscribe()
         try:
+            self.end_headers()
             while not self.state.shutdown.is_set():
                 try:
                     event = subscriber.get(timeout=EVENT_KEEPALIVE_SECONDS)
+                    if self.state.hub.resync_if_missed(subscriber):
+                        event = {"type": "resync"}
                     payload = f"data: {json.dumps(event)}\n\n"
                 except queue.Empty:
-                    payload = ": keepalive\n\n"
+                    payload = f"data: {json.dumps(KEEPALIVE_EVENT)}\n\n"
                 self.wfile.write(payload.encode())
                 self.wfile.flush()
         except OSError as error:
