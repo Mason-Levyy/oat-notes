@@ -532,3 +532,106 @@ def test_cancel_profile_learning_without_a_candidate_is_a_no_op(tmp_path):
     pipeline.finish()
 
     assert updates == []
+
+
+def test_a_channel_that_stops_sending_is_flushed_while_the_other_carries_on():
+    heard = threading.Event()
+    pipeline = Pipeline(
+        CONFIG,
+        SessionClock(),
+        FakeTranscriber(),
+        lambda segment, latency, embedding=None: (
+            heard.set() if segment.channel is Channel.LOOPBACK else None
+        ),
+        channels=(Channel.MIC, Channel.LOOPBACK),
+        vad_factory=EnergyFakeVad,
+    )
+    pipeline.start()
+    pipeline.frame_queue.put((Channel.LOOPBACK, 0.0, speech(31)))
+    pipeline.frame_queue.put((Channel.MIC, 3.0, silence(4)))
+    flushed_before_the_end = heard.wait(timeout=2.0)
+    pipeline.finish()
+    assert flushed_before_the_end
+
+
+def test_a_quiet_stream_is_flushed_with_no_blocks_at_all():
+    heard = threading.Event()
+    clock = SessionClock()
+    pipeline = Pipeline(
+        CONFIG,
+        clock,
+        FakeTranscriber(),
+        lambda segment, latency, embedding=None: heard.set(),
+        channels=(Channel.LOOPBACK,),
+        vad_factory=EnergyFakeVad,
+    )
+    pipeline.start()
+    pipeline.frame_queue.put((Channel.LOOPBACK, clock.now(), speech(31)))
+    flushed_before_the_end = heard.wait(timeout=4.0)
+    pipeline.finish()
+    assert flushed_before_the_end
+
+
+def test_a_slow_transcriber_loses_nothing_and_reports_how_far_behind_it_is():
+    entered, release = threading.Event(), threading.Event()
+
+    class Stuck(FakeTranscriber):
+        def transcribe(self, chunk):
+            entered.set()
+            release.wait(timeout=60)
+            return super().transcribe(chunk)
+
+    class LaterClock(SessionClock):
+        def now(self):
+            return 100.0
+
+    received = []
+    pipeline = Pipeline(
+        CONFIG,
+        LaterClock(),
+        Stuck(),
+        lambda segment, latency, embedding=None: received.append(segment),
+        vad_factory=EnergyFakeVad,
+    )
+    pipeline.start()
+    turns = 200
+    for turn in range(turns):
+        audio = np.concatenate([speech(10), silence(SILENCE_WINDOWS)])
+        start = 70.0 + turn * audio.size / CONFIG.sample_rate / 1000
+        pipeline.frame_queue.put((Channel.MIC, start, audio), timeout=30)
+    pause = threading.Event()
+    for _ in range(1500):
+        if pipeline.frame_queue.empty():
+            break
+        pause.wait(0.02)
+    started = entered.wait(timeout=30)
+    drained, behind = pipeline.frame_queue.empty(), pipeline.seconds_behind
+    release.set()
+    pipeline.finish()
+
+    assert started
+    assert drained
+    assert behind > 20
+    assert len(received) == turns
+    assert pipeline.seconds_behind == 0.0
+
+
+def test_a_failure_while_flushing_a_quiet_channel_leaves_chunking_running():
+    failed = threading.Event()
+    pipeline, received = make_pipeline((Channel.MIC,))
+    flush = pipeline._flush_quiet_channels
+
+    def fail_once(now):
+        if not failed.is_set():
+            failed.set()
+            raise RuntimeError("boom")
+        flush(now)
+
+    pipeline._flush_quiet_channels = fail_once
+    pipeline.start()
+    flushed_while_idle = failed.wait(timeout=5.0)
+    pipeline.frame_queue.put((Channel.MIC, 0.0, speech(31)))
+    pipeline.finish()
+
+    assert flushed_while_idle
+    assert len(received) == 1

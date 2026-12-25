@@ -242,6 +242,7 @@ def _run_live(args: argparse.Namespace, config: Config, transcriber) -> None:
     from .attribution import parse_speakers
     from .output import format_timestamp
     from .session import Session, SessionEvents, SessionOptions
+    from .settings import SettingsStore
     from .types import Channel
 
     warm_up(config, transcriber)
@@ -264,6 +265,7 @@ def _run_live(args: argparse.Namespace, config: Config, transcriber) -> None:
         config,
         SessionOptions(
             speakers=roster,
+            vocabulary=SettingsStore().load().dictation_vocabulary,
             meeting_name=args.name,
             use_loopback=not args.no_loopback,
             device_index=args.device_index,

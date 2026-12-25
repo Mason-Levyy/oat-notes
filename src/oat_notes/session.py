@@ -15,6 +15,7 @@ from .capture import AudioCapture, find_default_loopback
 from .cleanup import CleanupWorker, LineCleaner
 from .clock import SessionClock
 from .config import Config
+from .dictation.format import apply_vocabulary, vocabulary_hotwords
 from .hotkeys import HotkeyListener
 from .log import error_kind
 from .output import (
@@ -35,7 +36,7 @@ from .roster import (
 )
 from .speaker_id import SpeakerEmbeddingEngine, SpeakerResolver
 from .speaker_store import MIN_SAMPLE_SPEECH_SECONDS, SpeakerProfile, SpeakerStore
-from .transcriber import Transcriber
+from .transcriber import Transcriber, TranscriptionHints
 from .types import AttributionSource, Channel, ProfileState, TranscriptSegment
 from .unknown_turns import UnknownTurn, backfill_score, remember
 
@@ -45,6 +46,7 @@ NO_SYSTEM_AUDIO = "system audio is unavailable: recording the microphone only"
 STALLED_NOTE = "transcription stopped responding: the end of this meeting is missing"
 
 CLEAN_TURN_QUALITY = 1.0
+MAX_HOTWORD_CHARS = 400
 
 
 class MicrophoneError(OSError):
@@ -67,6 +69,7 @@ class SessionOptions:
     embedding_engine: SpeakerEmbeddingEngine | None = None
     tracking_embedding_engine: SpeakerEmbeddingEngine | None = None
     cleaner: LineCleaner | None = None
+    vocabulary: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -114,6 +117,7 @@ class Session:
 
         self._config = config
         self._options = options
+        self._vocabulary = options.vocabulary
         self._events = events
         self._started_at = datetime.now()
         self._stopped = False
@@ -217,6 +221,7 @@ class Session:
             speaker_resolver=self._speaker_resolver,
             speaker_tracking_sink=self._handle_tracking_attribution,
             profile_learning_sink=self._handle_profile_learning,
+            hints=self._hints,
         )
 
         try:
@@ -500,6 +505,14 @@ class Session:
     def dropped_blocks(self) -> int:
         return sum(capture.dropped_blocks for capture in self.captures)
 
+    @property
+    def dropped_seconds(self) -> float:
+        return self.dropped_blocks * self._config.window_seconds
+
+    @property
+    def seconds_behind(self) -> float:
+        return self._pipeline.seconds_behind
+
     def stop(self) -> None:
         """Stop capture and drain the pipeline. Call ``save`` afterwards —
         it's separate so guest names can be backfilled first."""
@@ -551,6 +564,21 @@ class Session:
         self._saved = True
         return path
 
+    def _hints(self) -> TranscriptionHints:
+        """Spellings for Whisper to lean towards: the people in the room
+        first, then the user's vocabulary, cut to a whole entry."""
+        names = [
+            speaker.name
+            for index, speaker in enumerate(self.roster)
+            if speaker.active and index not in self.guest_indices
+        ]
+        hotwords = vocabulary_hotwords(
+            [(name, name) for name in names] + list(self._vocabulary)
+        )
+        if hotwords and len(hotwords) > MAX_HOTWORD_CHARS:
+            hotwords = hotwords[: MAX_HOTWORD_CHARS + 1].rpartition(", ")[0] or None
+        return TranscriptionHints(hotwords=hotwords)
+
     def _handle_segment(
         self,
         segment: TranscriptSegment,
@@ -596,6 +624,12 @@ class Session:
             )
         if segment.attribution == "manual":
             self._manual_override_pending[segment.channel] = False
+        text = apply_vocabulary(segment.text, self._vocabulary)
+        if text != segment.text:
+            text = text.strip()
+            if not text.strip(" .,;:!?-…"):
+                return
+        segment = replace(segment, text=text)
         if not segment.text:
             return
         line_id = self.log.add(segment)

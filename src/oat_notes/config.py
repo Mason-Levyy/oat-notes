@@ -10,8 +10,9 @@ class Config:
     vad_threshold: float = 0.5
     silence_split_seconds: float = 0.35
     max_chunk_seconds: float = 15.0
+    cut_search_seconds: float = 3.0
     min_speech_seconds: float = 0.25
-    pre_roll_windows: int = 2
+    pre_roll_windows: int = 8
     speaker_window_seconds: float = 1.0
     speaker_hop_seconds: float = 0.15
     speaker_min_speech_seconds: float = 0.6

@@ -44,4 +44,4 @@ class SileroVad:
             None, {"input": model_input, "h": self._h, "c": self._c}
         )
         self._context = window[-_CONTEXT_SAMPLES:]
-        return float(probs[0])
+        return float(probs.item())

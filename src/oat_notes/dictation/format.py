@@ -16,7 +16,7 @@ from collections.abc import Sequence
 
 from ..llm import LlmEngine
 from ..log import error_kind
-from ..repetition import collapse_repeated_runs
+from ..repetition import collapse_repeated_runs, is_number
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ def _end_paragraphs(text: str) -> str:
 
 def _collapse_repeats(match: re.Match) -> str:
     word = match.group(1)
-    if word.lower() in _WORDS_THAT_LEGITIMATELY_DOUBLE:
+    if word.lower() in _WORDS_THAT_LEGITIMATELY_DOUBLE or is_number(word):
         return match.group(0)
     return word
 
@@ -85,14 +85,17 @@ def apply_vocabulary(text: str, vocabulary: Sequence[tuple[str, str]]) -> str:
     """Whole-word, case-insensitive substitutions.
 
     Worth more than everything else here put together: Whisper is reliable on
-    ordinary English and hopeless on colleague and product names.
+    ordinary English and hopeless on colleague and product names. Where the
+    written form contains the heard one, text already spelled that way is left
+    as it is rather than expanded again.
     """
     for heard_raw, written in vocabulary:
         heard = heard_raw.strip()
         if not heard:
             continue
+        forms = [written, heard] if heard.lower() in written.lower() else [heard]
         text = re.sub(
-            r"(?<!\w)" + re.escape(heard) + r"(?!\w)",
+            r"(?<!\w)(?:" + "|".join(map(re.escape, forms)) + r")(?!\w)",
             written.replace("\\", "\\\\"),
             text,
             flags=re.IGNORECASE,

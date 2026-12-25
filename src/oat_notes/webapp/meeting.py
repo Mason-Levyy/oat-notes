@@ -91,6 +91,7 @@ def start_session(state: AppState, body: Body) -> dict:
         meeting_name = parse_text(body, "name") or "meeting"
         options = SessionOptions(
             speakers=roster,
+            vocabulary=state.settings.dictation_vocabulary,
             meeting_name=meeting_name,
             use_loopback=parse_flag(body, "loopback", True),
             out_dir=state.out_dir,
@@ -104,10 +105,9 @@ def start_session(state: AppState, body: Body) -> dict:
         previous = (state.roster, state.meeting_name, state.lines)
         state.roster, state.meeting_name, state.lines = roster, meeting_name, LineFeed()
         session = None
+        bridge = SessionBridge(state)
         try:
-            session = Session(
-                state.config, options, state.transcriber, SessionBridge(state).events()
-            )
+            session = Session(state.config, options, state.transcriber, bridge.events())
             session.start()
         except Exception as error:
             log.error("the meeting did not start: %s", error_kind(error))
@@ -117,6 +117,9 @@ def start_session(state: AppState, body: Body) -> dict:
             raise conflict(_start_failure(error)) from error
         state.session = session
         state.last_saved = None
+    threading.Thread(
+        target=bridge.watch_health, args=(session,), name="health", daemon=True
+    ).start()
     state.publish_status()
     return state.status()
 

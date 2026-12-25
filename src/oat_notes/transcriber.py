@@ -33,6 +33,8 @@ class TranscriptionHints:
 
 NO_HINTS = TranscriptionHints()
 
+_TEMPERATURES = (0.0, 0.2, 0.4)
+
 
 class Transcriber(ABC):
     """Implementations wrap a single model handle and are called from more
@@ -81,13 +83,14 @@ class FasterWhisperTranscriber(Transcriber):
                 condition_on_previous_text=False,
                 without_timestamps=True,
                 vad_filter=False,
+                temperature=list(_TEMPERATURES),
                 repetition_penalty=self._config.repetition_penalty,
                 compression_ratio_threshold=self._config.compression_ratio_threshold,
                 initial_prompt=hints.prompt,
                 hotwords=hints.hotwords,
             )
-            spoken = [segment.text.strip() for segment in segments]
-        text = collapse_repeated_runs(" ".join(spoken).strip())
+            text = " ".join(segment.text.strip() for segment in segments).strip()
+        text = collapse_repeated_runs(text)
         return TranscriptSegment(
             text=text, channel=chunk.channel, start=chunk.start, end=chunk.end
         )
@@ -115,6 +118,7 @@ class OpenVinoTranscriber(Transcriber):
             ),
             config.openvino_device,
             "transcription model",
+            model_dir,
         )
 
     def transcribe(

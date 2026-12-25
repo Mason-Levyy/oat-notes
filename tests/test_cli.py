@@ -6,8 +6,9 @@ import math
 
 import numpy as np
 
-from oat_notes import cli, pipeline
+from oat_notes import cli, pipeline, session, settings
 from oat_notes.config import Config
+from oat_notes.settings import AppSettings, SettingsStore
 from oat_notes.transcriber import NO_HINTS, Transcriber
 from oat_notes.types import TranscriptSegment
 
@@ -50,3 +51,36 @@ def test_wav_transcription_writes_a_transcript(tmp_path, monkeypatch, capsys):
     transcript = next(tmp_path.glob("*.txt")).read_text(encoding="utf-8")
     assert "hello from the file" in transcript
     assert "hello from the file" in capsys.readouterr().out
+
+
+def test_a_live_meeting_from_the_command_line_uses_the_saved_vocabulary(tmp_path, monkeypatch):
+    started = []
+
+    class Recorded:
+        captures, roster, dropped_blocks = (), [], 0
+
+        def __init__(self, config, options, transcriber, events):
+            started.append(options)
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def save(self):
+            return None
+
+    monkeypatch.setattr(session, "Session", Recorded)
+    monkeypatch.setattr(cli, "warm_up", lambda *_: None)
+    path = tmp_path / "settings.json"
+    SettingsStore(path).save(AppSettings(dictation_vocabulary=(("pree ya", "Priya"),)))
+    monkeypatch.setattr(settings, "SettingsStore", functools.partial(SettingsStore, path))
+    args = argparse.Namespace(
+        speakers=None, name="meeting", no_loopback=True, device_index=None,
+        loopback_index=None, out_dir=tmp_path, no_file=True, seconds=0.001,
+    )
+
+    cli._run_live(args, CONFIG, FakeTranscriber())
+
+    assert started[0].vocabulary == (("pree ya", "Priya"),)

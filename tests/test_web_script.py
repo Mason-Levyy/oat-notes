@@ -115,3 +115,19 @@ $("quit-btn").onclick();
 console.log(JSON.stringify([posted, /names/.test(asked[0])]));
 """
     assert run_node(source).strip() == "[[],true]"
+
+
+@node
+def test_the_health_warning_is_short_and_only_shows_when_it_matters():
+    source = "const BEHIND_WARNING_SECONDS = 10;\n" + function_source("healthWarning") + """
+const checks = [
+  healthWarning({}) === "",
+  healthWarning({ seconds_behind: 4, dropped_seconds: 0 }) === "",
+  healthWarning({ seconds_behind: 42.4 }) === "TRANSCRIPTION IS 42S BEHIND",
+  healthWarning({ seconds_behind: 4, dropped_seconds: 2.1 }) === "3S OF AUDIO DROPPED",
+  healthWarning({ seconds_behind: 42, dropped_seconds: 0.03 }) ===
+    "TRANSCRIPTION IS 42S BEHIND · 1S OF AUDIO DROPPED",
+];
+console.log(checks.every(Boolean) ? "ok" : "fail " + checks.join(","));
+"""
+    assert run_node(source).strip() == "ok"
