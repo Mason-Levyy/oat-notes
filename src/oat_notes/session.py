@@ -518,6 +518,11 @@ class Session:
             _attempt(self._cleanup.finish, "transcript cleanup")
         _attempt(self._pa.terminate, "closing the audio host")
 
+    def cancel_cleanup(self) -> None:
+        """For a meeting about to be discarded: don't wait on the model."""
+        if self._cleanup is not None:
+            self._cleanup.cancel()
+
     def discard(self) -> None:
         """Drop the meeting without saving — remove its crash-safety journal
         so it isn't recovered on the next launch."""
@@ -598,8 +603,6 @@ class Session:
             self._remember_unknown(
                 line_id, segment.channel, embedding, segment.end - segment.start
             )
-        if self._cleanup is not None:
-            self._cleanup.submit(line_id, segment.text)
         if segment.speaker:
             label = segment.speaker
         elif self._label_channels:
@@ -607,6 +610,8 @@ class Session:
         else:
             label = ""
         self._events.on_segment(segment, label, latency, line_id)
+        if self._cleanup is not None:
+            self._cleanup.submit(line_id, segment.text)
 
     def _show_attribution(
         self,
@@ -733,5 +738,5 @@ class Session:
             self._rescore_unknown_turns(update.speaker_index)
 
     def _handle_line_cleaned(self, line_id: int, text: str | None) -> None:
-        """Fires on the cleanup worker thread — forward only."""
+        """Fires on the cleanup worker or pipeline thread — forward only."""
         self._events.on_line_cleaned(line_id, text)
