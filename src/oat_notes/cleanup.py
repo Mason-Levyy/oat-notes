@@ -380,7 +380,10 @@ class CleanupWorker:
             if self._closed:
                 return
             self._results[line_id] = text
-            self._on_cleaned(line_id, text)
+            try:
+                self._on_cleaned(line_id, text)
+            except Exception as error:
+                log.error("showing a cleaned line failed: %s", error_kind(error))
 
     def _run(self) -> None:
         while not self._closed:

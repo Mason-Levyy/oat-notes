@@ -1421,7 +1421,8 @@ function renderEnrollmentStatus() {
   const target = Number(enrollment.target_seconds || 1);
   const pct = Math.min(100, Math.round((captured / target) * 100));
   let headline;
-  if (enrollment.phase === "listening") headline = `LISTENING FOR ${enrollment.name.toUpperCase()}'S VOICE…`;
+  if (enrollment.reason === "nothing heard") headline = `NOT HEARING SPEECH — CHECK THE MICROPHONE (${captured.toFixed(1)}s / ${target.toFixed(1)}s)`;
+  else if (enrollment.phase === "listening") headline = `LISTENING FOR ${enrollment.name.toUpperCase()}'S VOICE…`;
   else if (enrollment.phase === "rejected") headline = enrollment.reason === "too loud" ? "TOO LOUD — MOVE BACK A BIT" : "TOO SHORT — KEEP TALKING";
   else if (enrollment.phase === "captured") headline = `CAPTURING ${enrollment.name.toUpperCase()}… ${captured.toFixed(1)}s / ${target.toFixed(1)}s`;
   else if (enrollment.phase === "done") headline = `✔ TRAINED — ${enrollment.name.toUpperCase()} (${captured.toFixed(1)}s CAPTURED)`;
@@ -2435,6 +2436,11 @@ function renderRecovery(paths) {
     `RECOVERED ${paths.length} UNSAVED TRANSCRIPT${plural} &#9654; ${paths.map(escapeHtml).join("<br>")}`;
 }
 
+function savingText(secondsLeft) {
+  const left = Math.ceil(secondsLeft || 0);
+  return left > 0 ? `SAVING… ${left}S OF AUDIO LEFT — KEEP OAT-NOTES OPEN` : "SAVING… KEEP OAT-NOTES OPEN";
+}
+
 const BEHIND_WARNING_SECONDS = 10;
 let healthShown = "";
 
@@ -2533,7 +2539,7 @@ function applyState(s) {
 
   renderBackfill(pending ? s.pending_backfill : null);
   if (saving) {
-    $("statusline").textContent = "SAVING… KEEP OAT-NOTES OPEN";
+    $("statusline").textContent = savingText(s.saving_seconds_left);
   } else if (s.recording) {
     if (!errorReset) $("statusline").textContent = "";
   } else if (pending) {
@@ -2609,7 +2615,7 @@ $("finalize-btn").onclick = () => {
 };
 
 $("give-up-btn").onclick = () => {
-  if (!window.confirm("Give up on saving this meeting? Only what reached its crash-safety file is recovered, the next time oat-notes starts. Typed names are lost.")) return;
+  if (!window.confirm("Give up on saving this meeting? oat-notes tries once more; if that fails, only what reached its crash-safety file is recovered, the next time it starts.")) return;
   post("/api/give_up_save").then(refreshOrShowError);
 };
 
@@ -3085,6 +3091,8 @@ function applyEvent(event) {
     state.seconds_behind = event.seconds_behind;
     state.dropped_seconds = event.dropped_seconds;
     renderHealth();
+  } else if (event.type === "saving") {
+    if (state.saving) $("statusline").textContent = savingText(event.seconds_left);
   } else if (event.type === "note") {
     applyNote(event);
   } else if (event.type === "dictation") {
@@ -3098,8 +3106,10 @@ function applyEvent(event) {
   } else if (event.type === "status" || event.type === "resync") {
     refreshState();
   } else if (event.type === "enrollment") {
+    const wasBusy = enrollmentBusy();
     state.enrollment = event;
     renderEnrollmentStatus();
+    if (wasBusy !== enrollmentBusy()) renderLibrarySettings();
     if (ENROLLMENT_TERMINAL.has(event.phase)) {
       fetch("/api/library").then((r) => r.json()).then((library) => {
         state.library = library;

@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 QUIT_SAVE_LIMIT_SECONDS = 180.0
+SAVING_PROGRESS_SECONDS = 1.0
 MICROPHONE_FAILED = (
     "could not start the meeting: check that the microphone is plugged in"
     " and allowed in Windows privacy settings"
@@ -83,6 +84,8 @@ def start_session(state: AppState, body: Body) -> dict:
             raise conflict("save the last meeting before starting a new one")
         if state.session is not None:
             raise conflict("already recording")
+        if state.enrollment is not None:
+            raise conflict("stop the voice recording before starting a meeting")
         if state.transcriber is None:
             if state.model_status == "error":
                 raise conflict(state.model_error or "model failed to load")
@@ -168,14 +171,25 @@ def stop_session(state: AppState, body: Body) -> dict:
     with state.lock:
         session = state.require_session()
         state.session = None
+        state.saving_session = session
         state.save_done.clear()
     try:
         state.publish_status()
+        threading.Thread(
+            target=_report_saving, args=(state,), name="saving-progress", daemon=True
+        ).start()
         _drain_and_save(state, session, discard)
     finally:
+        state.saving_session = None
         state.save_done.set()
         state.publish_status()
     return state.status()
+
+
+def _report_saving(state: AppState) -> None:
+    """Tell the page how much audio is still to be transcribed."""
+    while not state.save_done.wait(SAVING_PROGRESS_SECONDS):
+        state.hub.publish({"type": "saving", "seconds_left": state.saving_seconds_left})
 
 
 def _drain_and_save(state: AppState, session: Session, discard: bool) -> None:
@@ -238,40 +252,75 @@ def finalize(state: AppState, body: Body) -> dict:
         if session is None:
             raise conflict("nothing awaiting backfill")
         if state.speaker_store is not None:
-            try:
-                for guest_name, selection in guest_profiles.items():
-                    if not isinstance(selection, dict):
-                        continue
-                    speaker_id = parse_optional_id(selection)
-                    if speaker_id:
-                        profile = state.speaker_store.profile(speaker_id)
-                    else:
-                        new_name = parse_text(selection, "name")
-                        if not new_name:
-                            continue
-                        profile = state.speaker_store.find_by_name(new_name) or state.speaker_store.create_speaker(new_name)
-                    session.persist_guest(str(guest_name), profile.speaker_id)
-                    renames[str(guest_name)] = profile.name
-            except (KeyError, ValueError) as error:
-                raise conflict(str(error).strip("'")) from error
-        state.lines.relabel(renames)
+            chosen = _guest_choices(state.speaker_store, guest_profiles)
+            renames.update(_identify_guests(state.speaker_store, session, chosen))
         _save(state, session, renames)
+        state.lines.relabel(renames)
     state.publish_status()
     return state.status()
 
 
+def _guest_choices(
+    store: SpeakerStore, selections: Body
+) -> list[tuple[str, str | None, str]]:
+    """Every guest's choice as (guest, saved id, new name), checked before any
+    of them is acted on, so one bad entry leaves nothing half done."""
+    chosen = []
+    for guest_name, selection in selections.items():
+        if not isinstance(selection, dict):
+            continue
+        speaker_id = parse_optional_id(selection)
+        name = parse_text(selection, "name")
+        if speaker_id:
+            if store.find(speaker_id) is None:
+                raise conflict("speaker not found")
+        elif name:
+            try:
+                name = store.clean_name(name)
+            except ValueError as error:
+                raise conflict(str(error)) from error
+        else:
+            continue
+        chosen.append((str(guest_name), speaker_id, name))
+    return chosen
+
+
+def _identify_guests(
+    store: SpeakerStore, session: Session, chosen: list[tuple[str, str | None, str]]
+) -> dict[str, str]:
+    """A typed name that is already saved means that person."""
+    renames = {}
+    for guest_name, speaker_id, name in chosen:
+        if speaker_id:
+            profile = store.profile(speaker_id)
+        else:
+            profile = store.find_by_name(name) or store.create_speaker(name)
+        try:
+            session.persist_guest(guest_name, profile.speaker_id)
+        except (KeyError, ValueError) as error:
+            log.warning("guest voice samples not kept: %s", error_kind(error))
+        renames[guest_name] = profile.name
+    return renames
+
+
 def give_up_save(state: AppState, body: Body) -> dict:
-    """Stop trying to save a meeting the drive keeps refusing. Its journal
-    stays, so the next launch recovers what reached it."""
+    """Stop trying to save a meeting the drive keeps refusing, after one last
+    attempt. If that fails too its journal stays, so the next launch recovers
+    what reached it."""
     with state.lock:
         session = state.awaiting_backfill
         if session is None or not state.save_failed:
             raise conflict("there is no failed save to give up on")
-        session.keep_journal()
+        try:
+            saved = session.save()
+        except Exception as error:
+            log.error("saving the transcript failed: %s", error_kind(error))
+            session.keep_journal()
+            saved = None
         state.awaiting_backfill = None
         state.save_failed = False
         state.save_error = None
-        state.last_saved = None
+        state.last_saved = str(saved) if saved else None
     state.publish_status()
     return state.status()
 

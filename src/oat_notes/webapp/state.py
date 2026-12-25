@@ -113,6 +113,7 @@ class AppState:
         self.session: Session | None = None
         self.save_done = threading.Event()
         self.save_done.set()
+        self.saving_session: Session | None = None
         self.awaiting_backfill: Session | None = None
         self.save_failed = False
         self.save_error: str | None = None
@@ -129,6 +130,10 @@ class AppState:
     def saving(self) -> bool:
         """A stopped meeting is still being drained and written."""
         return not self.save_done.is_set()
+
+    @property
+    def saving_seconds_left(self) -> float:
+        return round(getattr(self.saving_session, "seconds_left", 0.0), 1)
 
     def refuse_while_saving(self) -> None:
         if self.saving:
@@ -165,6 +170,7 @@ class AppState:
             report = {
                 "recording": recording,
                 "saving": self.saving,
+                "saving_seconds_left": self.saving_seconds_left,
                 "save_failed": self.save_failed,
                 "save_error": self.save_error,
                 "speakers": [

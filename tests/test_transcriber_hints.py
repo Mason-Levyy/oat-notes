@@ -62,7 +62,9 @@ def test_openvino_hints_match_the_loaded_device(monkeypatch, device):
         def generate(self, samples, **options):
             if device.startswith("NPU") and options:
                 raise RuntimeError("'initial_prompt' parameter is not supported on NPU device.")
-            self.calls.append(options)
+            self.calls.append(
+                {key: options[key] for key in ("initial_prompt", "hotwords") if key in options}
+            )
             return types.SimpleNamespace(texts=["The next sentence."])
 
     monkeypatch.setitem(
