@@ -18,6 +18,7 @@ from .embeddings import cosine, cosine_scores, normalize
 from .speaker_store import (
     DEFAULT_MODEL_KEY,
     MIN_SAMPLE_SPEECH_SECONDS,
+    MatchVector,
     SpeakerProfile,
     SpeakerStore,
     profile_state,
@@ -108,7 +109,7 @@ class SherpaOnnxEmbeddingEngine(SpeakerEmbeddingEngine):
 
 @dataclass(frozen=True)
 class AttributionDecision:
-    name: str
+    name: str | None
     speaker_index: int | None
     speaker_id: str | None
     source: AttributionSource
@@ -230,7 +231,8 @@ class SpeakerResolver:
             match = self._match(embedding, members, chunk.channel)
             if match is not None:
                 return match
-        return AttributionDecision("Unknown", None, None, "unknown", None)
+        name = "Unknown" if members else None
+        return AttributionDecision(name, None, None, "unknown", None)
 
     def _decision(
         self, index: int, source: AttributionSource, confidence: float
@@ -295,26 +297,9 @@ class SpeakerResolver:
         if speaker.speaker_id:
             profile = self._store.profile(speaker.speaker_id)
             if profile.state == "ready":
-                own = self._store.profile_vector(speaker.speaker_id, chunk.channel)
-                if own is None:
-                    return ManualSampleResult(False, "inconsistent")
-                own_score = cosine(vector, own.embedding)
-                if own_score is None:
-                    return ManualSampleResult(False, "inconsistent")
-                threshold = SOURCE_THRESHOLD if own.source_specific else GLOBAL_THRESHOLD
-                if own_score < threshold:
-                    return ManualSampleResult(False, "inconsistent")
-                competitor_ids = [
-                    item.speaker_id
-                    for index, item in enumerate(self._roster)
-                    if index != speaker_index and item.speaker_id and item.active
-                ]
-                competitors = self._store.match_vectors(competitor_ids, chunk.channel)
-                competitor_scores = cosine_scores(
-                    vector, (item.embedding for item in competitors)
-                )
-                if competitor_scores and own_score - max(competitor_scores) < MATCH_MARGIN:
-                    return ManualSampleResult(False, "ambiguous_profile")
+                reason = self._mismatch(speaker.speaker_id, vector, chunk.channel)
+                if reason is not None:
+                    return ManualSampleResult(False, reason)
             profile = self._store.add_sample(
                 speaker.speaker_id, vector, chunk.channel, seconds, quality
             )
@@ -326,6 +311,40 @@ class SpeakerResolver:
             )
         )
         return ManualSampleResult(True)
+
+    def _mismatch(
+        self, speaker_id: str, vector: np.ndarray, channel: Channel
+    ) -> SampleRejection | None:
+        """Why a sample should not join a ready profile, or None if it can."""
+        own = self._store.profile_vector(speaker_id, channel)
+        if own is None:
+            return "inconsistent"
+        own_score = cosine(vector, own.embedding)
+        if own_score is None or own_score < self._consistency_threshold(own, channel):
+            return "inconsistent"
+        competitor_ids = [
+            item.speaker_id
+            for item in self._roster
+            if item.speaker_id and item.speaker_id != speaker_id and item.active
+        ]
+        competitors = self._store.match_vectors(competitor_ids, channel)
+        competitor_scores = cosine_scores(vector, (item.embedding for item in competitors))
+        if competitor_scores and own_score - max(competitor_scores) < MATCH_MARGIN:
+            return "ambiguous_profile"
+        return None
+
+    def _consistency_threshold(self, own: MatchVector, channel: Channel) -> float:
+        """The bar drops only for a channel the person has not been learned
+        on, when the other one is: the same voice scores lower across them."""
+        if own.source_specific:
+            return SOURCE_THRESHOLD
+        for other in Channel:
+            if other is channel:
+                continue
+            vector = self._store.profile_vector(own.speaker_id, other)
+            if vector is not None and vector.source_specific:
+                return NEAREST_THRESHOLD
+        return GLOBAL_THRESHOLD
 
     def reset_profile(self, index: int) -> None:
         """Throw away everything learned about this person's voice.
@@ -353,6 +372,12 @@ class SpeakerResolver:
     def persist_guest(self, guest_index: int, speaker_id: str) -> SpeakerProfile:
         samples = self._temporary.pop(guest_index, [])
         profile = self._store.profile(speaker_id)
+        if profile.state == "ready":
+            samples = [
+                sample
+                for sample in samples
+                if self._mismatch(speaker_id, sample.embedding, sample.source) is None
+            ]
         for sample in samples:
             profile = self._store.add_sample(
                 speaker_id,
@@ -438,18 +463,36 @@ class SpeakerChangeGate:
         self._current: int | None = None
         self._candidate: int | None = None
         self._count = 0
+        self._heard: set[int | None] = set()
+        self._unmatched = 0
+        self._turn: int | None = None
+        self.changed_voice = False
 
     def force(self, speaker_index: int | None) -> None:
         self._current = speaker_index
         self._candidate = None
         self._count = 0
+        self._heard.clear()
+        self._unmatched = 0
 
-    def observe(self, decision: AttributionDecision) -> AttributionDecision | None:
+    def observe(
+        self, decision: AttributionDecision, turn: int | None = None
+    ) -> AttributionDecision | None:
+        """``turn`` is the VAD turn being spoken, None in a silence: voices
+        from an earlier one are no reason to cut the sentence being said now."""
+        if turn is not None and turn != self._turn:
+            self._turn = turn
+            self._heard.clear()
+            self._unmatched = 0
         index = decision.speaker_index
         if decision.source != "auto" or index is None:
             self._candidate = None
             self._count = 0
+            self._hear_unmatched(decision)
             return None
+        self._unmatched = 0
+        if self._current is None:
+            self._heard.add(index)
         if index == self._current:
             self._candidate = None
             self._count = 0
@@ -461,7 +504,21 @@ class SpeakerChangeGate:
             self._count = 1
         if self._count < self._confirmations:
             return None
+        self.changed_voice = self._current is not None or bool(self._heard - {index})
         self._current = index
         self._candidate = None
         self._count = 0
         return decision
+
+    def _hear_unmatched(self, decision: AttributionDecision) -> None:
+        """A best guess at a person, or enough windows in a row that match
+        nobody, counts as a voice; a stray unmatched one is the opening of
+        whoever is identified next."""
+        if self._current is None and decision.source == "nearest":
+            self._heard.add(decision.speaker_index)
+        if self._current is not None or decision.source != "unknown":
+            self._unmatched = 0
+            return
+        self._unmatched += 1
+        if self._unmatched >= self._confirmations:
+            self._heard.add(None)

@@ -344,6 +344,7 @@ def _run_file(args: argparse.Namespace, config: Config, transcriber) -> None:
     from .clock import SessionClock
     from .output import MeetingLog, line_for
     from .pipeline import Pipeline
+    from .session import STALLED_NOTE
     from .types import Channel
 
     samples = decode_audio(args.wav, sampling_rate=config.sample_rate)
@@ -364,7 +365,8 @@ def _run_file(args: argparse.Namespace, config: Config, transcriber) -> None:
     for offset in range(0, samples.size, block_size):
         block = samples[offset : offset + block_size]
         pipeline.frame_queue.put((Channel.MIC, offset / config.sample_rate, block))
-    pipeline.finish()
+    if pipeline.finish():
+        log.add_note(clock.now(), STALLED_NOTE)
     _save_transcript(args, log, started_at)
 
 

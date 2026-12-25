@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from types import MappingProxyType
 
 import numpy as np
 
@@ -107,6 +108,8 @@ def _attempt(step: Callable[[], object], what: str) -> None:
 
 
 class Session:
+    _renames: Mapping[str, str] = MappingProxyType({})
+
     def __init__(
         self,
         config: Config,
@@ -574,6 +577,10 @@ class Session:
     def seconds_behind(self) -> float:
         return self._pipeline.seconds_behind
 
+    @property
+    def seconds_left(self) -> float:
+        return self._pipeline.seconds_left
+
     def stop(self) -> None:
         """Stop capture and drain the pipeline. Call ``save`` afterwards —
         it's separate so guest names can be backfilled first."""
@@ -590,6 +597,7 @@ class Session:
             _attempt(lambda: self.add_note(STALLED_NOTE), "noting the missing audio")
         if self._cleanup is not None:
             _attempt(self._cleanup.finish, "transcript cleanup")
+            _attempt(self._apply_cleanup, "applying transcript cleanup")
         _attempt(self._pa.terminate, "closing the audio host")
 
     def cancel_cleanup(self) -> None:
@@ -609,21 +617,30 @@ class Session:
 
     def save(self, renames: dict[str, str] | None = None) -> Path | None:
         """Apply guest-name backfills and write the transcript file. A save
-        that raises can be tried again."""
-        if self._saved or not self._options.save_file or self.log.is_empty:
+        that raises can be tried again, and keeps the names it was given."""
+        if self._saved or not self._options.save_file:
             return None
-        if self._cleanup is not None:
-            self.log.apply_cleanup(self._cleanup.results())
-            self._cleanup = None
+        self._apply_cleanup()
+        if self.log.is_empty:
+            _attempt(self.log.discard_journal, "removing the empty journal")
+            return None
         if renames:
-            self.log.rename(
-                {old: new.strip() for old, new in renames.items() if new.strip()}
-            )
+            self._renames = {**self._renames} | {
+                old: new.strip() for old, new in renames.items() if new.strip()
+            }
         path = self.log.save(
-            self._options.out_dir, self._started_at, self._options.meeting_name
+            self._options.out_dir,
+            self._started_at,
+            self._options.meeting_name,
+            renames=dict(self._renames),
         )
         self._saved = True
         return path
+
+    def _apply_cleanup(self) -> None:
+        if self._cleanup is not None:
+            self.log.apply_cleanup(self._cleanup.results())
+            self._cleanup = None
 
     def _hints(self) -> TranscriptionHints:
         """Spellings for Whisper to lean towards: the people in the room
@@ -813,16 +830,16 @@ class Session:
         if turn is None:
             return None
         speaker_id = None if index is None else self.roster[index].speaker_id
-        learn = index is not None
+        learner = index
         if turn.sample_id is not None:
             if speaker_id == turn.sample_owner:
-                learn = False
+                learner = None
             else:
                 self._forget_sample(turn.sample_id)
                 turn = replace(turn, sample_id=None, sample_owner=None)
         self._named_turns[line_id] = turn
-        if learn:
-            self._learn_from_turn(line_id, index, turn)
+        if learner is not None:
+            self._learn_from_turn(line_id, learner, turn)
         return None
 
     def _forget_sample(self, sample_id: int) -> None:

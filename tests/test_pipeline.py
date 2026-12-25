@@ -4,6 +4,7 @@ import math
 import threading
 
 import numpy as np
+import pytest
 
 from oat_notes.clock import SessionClock
 from oat_notes.config import Config
@@ -233,10 +234,11 @@ def test_embedding_and_transcription_run_in_parallel(tmp_path):
     assert store.profile(saved.speaker_id).state == "ready"
 
 
-def test_rolling_speaker_tracking_first_identification_splits(tmp_path):
-    """A channel's opening chunk is exactly where two people answering each
-    other get merged onto one line — nobody is established yet, and there is
-    no silence to split on. The first confirmed identification has to cut."""
+@pytest.mark.parametrize("opens_with_alice", [True, False])
+def test_the_first_identification_splits_only_between_two_voices(tmp_path, opens_with_alice):
+    """A channel's opening chunk is where two people answering each other get
+    merged onto one line, with no silence to split on. One person's opening
+    sentence must stay whole."""
     import threading as _threading
 
     from oat_notes.attribution import Speaker
@@ -244,8 +246,12 @@ def test_rolling_speaker_tracking_first_identification_splits(tmp_path):
     from oat_notes.speaker_store import SpeakerStore
 
     class BobEngine(SpeakerEmbeddingEngine):
+        heard = 0
+
         def embed(self, samples, sample_rate):
-            return np.array([0.0, 1.0], dtype=np.float32)
+            self.heard += 1
+            alice_first = opens_with_alice and self.heard == 1
+            return np.array([1.0, 0.0] if alice_first else [0.0, 1.0], dtype=np.float32)
 
     store = SpeakerStore(tmp_path / "speakers.db")
     alice = store.create_speaker("Alice")
@@ -302,10 +308,9 @@ def test_rolling_speaker_tracking_first_identification_splits(tmp_path):
     )
     pipeline.finish()
 
-    assert splits == [Channel.MIC]
     assert tracked == [(1, Channel.MIC, "auto", 1.0)]
-    assert [segment.speaker for segment in received] == ["Bob", "Bob"]
-    assert received[1].start == received[0].end
+    assert splits == ([Channel.MIC] if opens_with_alice else [])
+    assert len(received) == (2 if opens_with_alice else 1)
 
 
 def test_rolling_speaker_tracking_confirmed_switch_splits_transcript(tmp_path):

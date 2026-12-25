@@ -4,11 +4,13 @@ CPU, or OpenVINO GenAI offloading to the Intel NPU/GPU."""
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from .config import Config
+from .log import error_kind
 from .models import (
     ensure_tls_trust,
     load_on_device_or_fall_back,
@@ -34,6 +36,10 @@ class TranscriptionHints:
 NO_HINTS = TranscriptionHints()
 
 _TEMPERATURES = (0.0, 0.2, 0.4)
+_TOKENS_PER_SECOND = 12
+_MIN_NEW_TOKENS = 16
+_MAX_NEW_TOKENS = 224
+_GUARD_FAILURE_LIMIT = 3
 
 
 class Transcriber(ABC):
@@ -100,6 +106,8 @@ class OpenVinoTranscriber(Transcriber):
     """WhisperPipeline on NPU/GPU using pre-converted int8 models (no torch
     toolchain); a device that rejects the model falls back to CPU."""
 
+    _guard_failures = 0
+
     def __init__(self, config: Config) -> None:
         try:
             import openvino_genai
@@ -125,15 +133,39 @@ class OpenVinoTranscriber(Transcriber):
         self, chunk: AudioChunk, hints: TranscriptionHints = NO_HINTS
     ) -> TranscriptSegment:
         with self._lock:
-            result = self._pipeline.generate(
-                chunk.samples, **_openvino_hint_kwargs(hints, self.device)
-            )
+            result = self._generate(chunk, _openvino_hint_kwargs(hints, self.device))
         text = collapse_repeated_runs(
             " ".join(piece.strip() for piece in result.texts).strip()
         )
         return TranscriptSegment(
             text=text, channel=chunk.channel, start=chunk.start, end=chunk.end
         )
+
+    def _generate(self, chunk: AudioChunk, hints: dict[str, str]):
+        """A device that refuses the cap still has to transcribe. One that
+        refuses it every time running is not asked again."""
+        refused = False
+        if self._guard_failures < _GUARD_FAILURE_LIMIT:
+            guards = _openvino_guard_kwargs(chunk.duration)
+            try:
+                result = self._pipeline.generate(chunk.samples, **guards, **hints)
+                self._guard_failures = 0
+                return result
+            except Exception as error:
+                refused = True
+                log.warning("decoding with a token cap failed: %s", error_kind(error))
+        result = self._pipeline.generate(chunk.samples, **hints)
+        if refused:
+            self._guard_failures += 1
+            if self._guard_failures == _GUARD_FAILURE_LIMIT:
+                log.warning("this device refuses the token cap: decodes are no longer capping")
+        return result
+
+
+def _openvino_guard_kwargs(seconds: float) -> dict[str, int]:
+    """Bound a runaway decode to the tokens the audio could hold."""
+    tokens = _MIN_NEW_TOKENS + math.ceil(seconds * _TOKENS_PER_SECOND)
+    return {"max_new_tokens": min(tokens, _MAX_NEW_TOKENS)}
 
 
 def _openvino_hint_kwargs(

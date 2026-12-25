@@ -164,6 +164,8 @@ class Pipeline:
         self._tracking_lock = threading.Lock()
         self._blocks_chunked = 0
         self._chunks_done = 0
+        self._seconds_queued = 0.0
+        self._seconds_done = 0.0
         self._abandoned = threading.Event()
         self._drained = threading.Event()
         tracking_enabled = bool(
@@ -269,6 +271,11 @@ class Pipeline:
         """Age of the oldest audio still waiting to become text."""
         since = self._transcribing_since
         return 0.0 if since is None else max(0.0, self._clock.now() - since)
+
+    @property
+    def seconds_left(self) -> float:
+        """Audio cut into chunks and not yet turned into text."""
+        return max(0.0, self._seconds_queued - self._seconds_done)
 
     def finish(self) -> bool:
         """Signal end of input and wait for as long as queued audio is still
@@ -705,7 +712,7 @@ class Pipeline:
             generation = self._tracking_generations[channel]
         if chunk is None:
             return
-        item = (generation, chunk)
+        item = (generation, self._chunkers[channel].turn, chunk)
         try:
             tracking_queue.put_nowait(item)
         except queue.Full:
@@ -731,6 +738,7 @@ class Pipeline:
                 manual_speaker_index=press.speaker_index,
                 manual_pressed_at=press.pressed_at,
             )
+        self._seconds_queued += chunk.duration
         self._hand_over(self._chunk_queue, chunk, self._worker_thread)
         if chunk.turn_end:
             self._manual_turns.pop(key, None)
@@ -837,14 +845,15 @@ class Pipeline:
             return
         while (item := self._next(tracking_queue)) is not None:
             try:
-                generation, chunk = item
-                self._track_chunk(generation, chunk, resolver, sink)
+                generation, turn, chunk = item
+                self._track_chunk(generation, turn, chunk, resolver, sink)
             except Exception as error:
                 log.error("speaker tracking failed: %s", error_kind(error))
 
     def _track_chunk(
         self,
         generation: int,
+        turn: int | None,
         chunk: AudioChunk,
         resolver: SpeakerResolver,
         sink: TrackingSink,
@@ -864,11 +873,13 @@ class Pipeline:
             if generation != self._tracking_generations[chunk.channel]:
                 return
             gate = self._tracking_gates[chunk.channel]
-            confirmed = gate.observe(decision)
+            confirmed = gate.observe(decision, turn)
+            changed_voice = gate.changed_voice
         if self._abandoned.is_set():
             return
         if confirmed is not None and confirmed.speaker_index is not None:
-            self.split_channel(chunk.channel)
+            if changed_voice:
+                self.split_channel(chunk.channel)
             sink(
                 confirmed.speaker_index,
                 chunk.channel,
@@ -936,6 +947,7 @@ class Pipeline:
                     log.error("delivering a transcript line failed: %s", error_kind(error))
                 finally:
                     self._transcribing_since = None
+                    self._seconds_done += chunk.duration
                     if (
                         chunk.manual_pressed_at is not None
                         and chunk.manual_pressed_at == self._latest_press[chunk.channel]

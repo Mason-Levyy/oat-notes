@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -29,6 +30,9 @@ from .vad import SileroVad
 log = logging.getLogger(__name__)
 
 TARGET_ENROLLMENT_SECONDS = 8.0
+QUIET_NOTICE_SECONDS = 4.0
+QUIET_POLL_SECONDS = 0.5
+NOTHING_HEARD = "nothing heard"
 
 OnProgress = Callable[["EnrollmentProgress"], None]
 EnrollmentPhase = Literal["listening", "captured", "rejected", "done", "stopped", "error"]
@@ -59,12 +63,15 @@ class VoiceEnrollmentRecorder:
         device_index: int | None = None,
         target_seconds: float = TARGET_ENROLLMENT_SECONDS,
         vad_factory: Callable[[], Vad] = SileroVad,
+        quiet_seconds: float = QUIET_NOTICE_SECONDS,
     ) -> None:
         self._store = store
         self._engine = engine
         self._speaker_id = speaker_id
         self._config = config
         self._on_progress = on_progress
+        self._quiet_seconds = quiet_seconds
+        self._heard_at = 0.0
         self._device_index = device_index
         self._target_seconds = target_seconds
         self._captured_seconds = 0.0
@@ -122,8 +129,13 @@ class VoiceEnrollmentRecorder:
             EnrollmentProgress(phase="listening", target_seconds=self._target_seconds)
         )
         reached = False
+        self._heard_at = time.monotonic()
         while not reached:
-            item = self.frame_queue.get()
+            self._notice_quiet()
+            try:
+                item = self.frame_queue.get(timeout=min(QUIET_POLL_SECONDS, self._quiet_seconds))
+            except queue.Empty:
+                continue
             if item is None:
                 break
             _channel, timestamp, samples = item
@@ -136,9 +148,35 @@ class VoiceEnrollmentRecorder:
             if final_chunk is not None:
                 self._handle_chunk(final_chunk)
 
+    def _notice_quiet(self) -> None:
+        """Say so when no speech has arrived for a while, once per quiet spell,
+        and take it back as soon as some does."""
+        now = time.monotonic()
+        if self._chunker.speech_start is not None:
+            if self._heard_at == float("inf"):
+                self._on_progress(
+                    EnrollmentProgress(
+                        phase="listening",
+                        captured_seconds=self._captured_seconds,
+                        target_seconds=self._target_seconds,
+                    )
+                )
+            self._heard_at = now
+        elif now - self._heard_at >= self._quiet_seconds:
+            self._heard_at = float("inf")
+            self._on_progress(
+                EnrollmentProgress(
+                    phase="listening",
+                    captured_seconds=self._captured_seconds,
+                    target_seconds=self._target_seconds,
+                    reason=NOTHING_HEARD,
+                )
+            )
+
     def _handle_chunk(self, chunk: AudioChunk) -> bool:
         """Embeds and stores an accepted chunk; returns True when recording
         is over: at target, or after a failure."""
+        self._heard_at = time.monotonic()
         seconds = chunk_speech_seconds(chunk)
         quality = chunk_quality(chunk)
         if seconds < MIN_ENROLLMENT_SECONDS or quality < 1.0 - MAX_CLIPPED_RATIO:

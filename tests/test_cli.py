@@ -53,6 +53,27 @@ def test_wav_transcription_writes_a_transcript(tmp_path, monkeypatch, capsys):
     assert "hello from the file" in capsys.readouterr().out
 
 
+def test_a_stalled_file_transcription_says_the_end_is_missing(tmp_path, monkeypatch):
+    class Stalls(pipeline.Pipeline):
+        def finish(self):
+            super().finish()
+            return True
+
+    monkeypatch.setattr(
+        "faster_whisper.audio.decode_audio",
+        lambda path, sampling_rate: np.zeros(WINDOW * 4, dtype=np.float32),
+    )
+    monkeypatch.setattr(
+        pipeline, "Pipeline", functools.partial(Stalls, vad_factory=EnergyFakeVad)
+    )
+    args = argparse.Namespace(wav="meeting.wav", out_dir=tmp_path, no_file=False, name="meeting")
+
+    cli._run_file(args, CONFIG, FakeTranscriber())
+
+    transcript = next(tmp_path.glob("*.txt")).read_text(encoding="utf-8")
+    assert session.STALLED_NOTE in transcript
+
+
 def test_a_live_meeting_from_the_command_line_uses_the_saved_vocabulary(tmp_path, monkeypatch):
     started = []
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -11,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
+from .log import error_kind
 from .types import Channel, TranscriptSegment
 
 log = logging.getLogger(__name__)
@@ -76,14 +78,35 @@ class TranscriptJournal:
             except OSError as error:
                 log.warning("a line is only in memory, a crash would lose it: %s", error)
 
+    def rewrite(self, lines: list[str]) -> None:
+        """Replace what was appended with the lines as they stand now, for a
+        transcript that could not be saved. The old journal survives a failure."""
+        replacement = self._path.with_name(self._path.name + ".tmp")
+        with self._lock:
+            self._close_handle()
+            try:
+                with replacement.open("w", encoding="utf-8") as handle:
+                    handle.write("\n".join(lines) + "\n")
+                    _force_to_disk(handle)
+                os.replace(replacement, self._path)
+            except OSError as error:
+                log.warning("edits are only in memory: %s", error_kind(error))
+                try:
+                    replacement.unlink(missing_ok=True)
+                except OSError as leftover:
+                    log.warning("an unfinished journal was left behind: %s", error_kind(leftover))
+
+    def _close_handle(self) -> None:
+        handle, self._handle = self._handle, None
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError as error:
+                log.warning("the crash-safety journal did not close cleanly: %s", error)
+
     def close(self, delete: bool = False) -> None:
         with self._lock:
-            handle, self._handle = self._handle, None
-            if handle is not None:
-                try:
-                    handle.close()
-                except OSError as error:
-                    log.warning("the crash-safety journal did not close cleanly: %s", error)
+            self._close_handle()
             if delete:
                 self._path.unlink(missing_ok=True)
 
@@ -138,6 +161,12 @@ def line_for(segment: TranscriptSegment, label_channels: bool) -> str:
     elif label_channels:
         label = f"{CHANNEL_LABELS[segment.channel]}: "
     return f"[{format_timestamp(segment.start)}] {label}{segment.text}"
+
+
+def _renamed(segment: TranscriptSegment, renames: dict[str, str]) -> TranscriptSegment:
+    if segment.speaker not in renames:
+        return segment
+    return replace(segment, speaker=renames[segment.speaker])
 
 
 class MeetingLog:
@@ -218,12 +247,7 @@ class MeetingLog:
 
     def rename(self, renames: dict[str, str]) -> None:
         with self._lock:
-            self._segments = [
-                replace(segment, speaker=renames[segment.speaker])
-                if segment.speaker in renames
-                else segment
-                for segment in self._segments
-            ]
+            self._segments = [_renamed(segment, renames) for segment in self._segments]
 
     @property
     def is_empty(self) -> bool:
@@ -240,10 +264,16 @@ class MeetingLog:
             self._journal.close(delete=True)
 
     def save(
-        self, directory: Path, started_at: datetime, name: str = "meeting"
+        self,
+        directory: Path,
+        started_at: datetime,
+        name: str = "meeting",
+        renames: dict[str, str] | None = None,
     ) -> Path:
         """Write the transcript beside its final name and swap it in, so a
-        failed write never leaves half a transcript, then drop the journal."""
+        failed write never leaves half a transcript, then drop the journal.
+        ``renames`` reach the log only once written, so a failed save leaves
+        the guests still to be named."""
         directory.mkdir(parents=True, exist_ok=True)
         stem = (
             self._journal.stem
@@ -252,9 +282,10 @@ class MeetingLog:
         )
         path = directory / f"{stem}.txt"
         unfinished = path.with_name(path.name + ".tmp")
+        renames = renames or {}
         with self._lock:
             entries = [
-                (segment.start, line_for(segment, self._label_channels))
+                (segment.start, line_for(_renamed(segment, renames), self._label_channels))
                 for segment in self._segments
             ] + [
                 (timestamp, f"[{format_timestamp(timestamp)}] NOTE: {text}")
@@ -262,10 +293,18 @@ class MeetingLog:
             ]
         entries.sort(key=lambda entry: entry[0])
         lines = [line for _, line in entries]
-        with unfinished.open("w", encoding="utf-8") as transcript:
-            transcript.write("\n".join(lines) + "\n")
-            _force_to_disk(transcript)
-        os.replace(unfinished, path)
+        try:
+            with unfinished.open("w", encoding="utf-8") as transcript:
+                transcript.write("\n".join(lines) + "\n")
+                _force_to_disk(transcript)
+            os.replace(unfinished, path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                unfinished.unlink(missing_ok=True)
+            if self._journal is not None:
+                self._journal.rewrite(lines)
+            raise
+        self.rename(renames)
         if self._journal is not None:
             try:
                 self._journal.close(delete=True)

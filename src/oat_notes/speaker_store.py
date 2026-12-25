@@ -101,6 +101,7 @@ class SpeakerStore:
         self.path = path or (app_data_dir() / "speakers.db")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._match_cache: dict[tuple[str, Channel, str], MatchVector | None] = {}
+        self._profile_cache: dict[tuple[str, Channel, str], MatchVector | None] = {}
         self._writes = 0
         self._cache_lock = threading.Lock()
         self._migrate()
@@ -109,6 +110,7 @@ class SpeakerStore:
         with self._cache_lock:
             self._writes += 1
             self._match_cache.clear()
+            self._profile_cache.clear()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=10.0)
@@ -185,7 +187,7 @@ class SpeakerStore:
                 )
 
     @staticmethod
-    def _clean_name(name: str, kind: str = "speaker") -> str:
+    def clean_name(name: str, kind: str = "speaker") -> str:
         cleaned = str(name).strip()
         if not cleaned:
             raise ValueError(f"{kind} name cannot be empty")
@@ -194,7 +196,7 @@ class SpeakerStore:
         return cleaned
 
     def create_speaker(self, name: str) -> SpeakerProfile:
-        cleaned = self._clean_name(name)
+        cleaned = self.clean_name(name)
         speaker_id = str(uuid.uuid4())
         timestamp = _now()
         try:
@@ -217,7 +219,7 @@ class SpeakerStore:
         return None if row is None else self.find(str(row["id"]))
 
     def rename_speaker(self, speaker_id: str, name: str) -> SpeakerProfile:
-        cleaned = self._clean_name(name)
+        cleaned = self.clean_name(name)
         try:
             with self._connect() as connection:
                 cursor = connection.execute(
@@ -421,7 +423,23 @@ class SpeakerStore:
         source: Channel,
         model_key: str = DEFAULT_MODEL_KEY,
     ) -> MatchVector | None:
-        """Return a person's centroid even while the profile is learning."""
+        """Return a person's centroid even while the profile is learning,
+        cached until this store next writes."""
+        key = (speaker_id, source, model_key)
+        try:
+            return self._profile_cache[key]
+        except KeyError:
+            pass
+        writes = self._writes
+        vector = self._read_profile_vector(speaker_id, source, model_key)
+        with self._cache_lock:
+            if writes == self._writes:
+                self._profile_cache[key] = vector
+        return vector
+
+    def _read_profile_vector(
+        self, speaker_id: str, source: Channel, model_key: str
+    ) -> MatchVector | None:
         with self._connect() as connection:
             source_rows = connection.execute(
                 """
@@ -454,7 +472,7 @@ class SpeakerStore:
 
     def create_group(self, name: str, members: Iterable[Mapping[str, Any]]) -> SpeakerGroup:
         group_id = str(uuid.uuid4())
-        cleaned = self._clean_name(name, "group")
+        cleaned = self.clean_name(name, "group")
         timestamp = _now()
         try:
             with self._connect() as connection:
@@ -471,7 +489,7 @@ class SpeakerStore:
     def update_group(
         self, group_id: str, name: str, members: Iterable[Mapping[str, Any]]
     ) -> SpeakerGroup:
-        cleaned = self._clean_name(name, "group")
+        cleaned = self.clean_name(name, "group")
         try:
             with self._connect() as connection:
                 cursor = connection.execute(

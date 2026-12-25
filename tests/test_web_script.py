@@ -725,3 +725,23 @@ drawModelSettings();
 def test_a_dictation_phase_that_arrives_during_a_refresh_is_not_overwritten():
     declaration = re.search(r"const REPLAYED_EVENTS = .*?\]\);", SCRIPT, re.DOTALL)
     assert '"dictation"' in declaration.group(0)
+
+
+@node
+def test_record_buttons_are_redrawn_when_a_voice_recording_starts_and_ends():
+    source = (
+        function_source("enrollmentBusy")
+        + function_source("applyEvent")
+        + """
+const LINE_EVENTS = new Set();
+const ENROLLMENT_TERMINAL = new Set(["done", "stopped", "error"]);
+const state = { enrollment: null };
+const drawn = [];
+const renderEnrollmentStatus = () => {};
+const renderLibrarySettings = () => drawn.push(enrollmentBusy());
+const fetch = () => ({ then: () => ({ then: () => {} }) });
+["listening", "captured", "done"].forEach((phase) => applyEvent({ type: "enrollment", phase }));
+console.log(JSON.stringify(drawn));
+"""
+    )
+    assert run_node(source).strip() == "[true,false]"
