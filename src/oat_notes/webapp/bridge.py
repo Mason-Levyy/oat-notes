@@ -8,7 +8,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..output import format_timestamp
 from ..session import SessionEvents
@@ -110,6 +110,8 @@ class SessionBridge:
 
     def on_line_relabelled(self, line_id: int, name: str, index: int, score: float) -> None:
         self.relabel(line_id, name, index, "auto", score)
+        if not self._superseded():
+            self._state.publish_status()
 
     def relabel(
         self,
@@ -145,20 +147,23 @@ class SessionBridge:
         source: AttributionSource,
         confidence: float | None,
     ) -> None:
+        """Runs on every speaker turn, so it carries the one roster row that
+        changed rather than making each tab refetch the whole state."""
         if self._superseded():
             return
         session = self._state.session
-        self._state.hub.publish(
-            {
-                "type": "speaker",
-                "index": index,
-                "active_index": session.current_speaker if session is not None else index,
-                "channel": channel.value,
-                "source": source,
-                "confidence": confidence,
-            }
-        )
-        self._state.publish_status()
+        event: dict[str, Any] = {
+            "type": "speaker",
+            "index": index,
+            "active_index": session.current_speaker if session is not None else index,
+            "channel": channel.value,
+            "source": source,
+            "confidence": confidence,
+        }
+        roster = self._state.roster
+        if session is not None and index is not None and 0 <= index < len(roster):
+            event["speaker"] = self._state.speaker_status(index, roster[index], session)
+        self._state.hub.publish(event)
 
     def on_hotkey_bank(self, bank: int) -> None:
         if self._superseded():

@@ -18,9 +18,13 @@
   --oat-dark: #B87A1E;
   --oat-light: #F7D08A;
   --rec: #E5484D;
+  --rec-ink: #B4232A;
   --sprout: #2E9E5B;
+  --sprout-ink: #1F6B3F;
+  --oat-ink: #7A5010;
+  --muted: #3D3A33;
   --screen: #0F380F;
-  --screen-dim: #55794A;
+  --screen-dim: #8FB37A;
   --screen-mid: #9BBC0F;
   --screen-hi: #E0F8D0;
   --px: 4px;
@@ -193,7 +197,7 @@ body {
 .status-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; }
 .status-grid .key { font-size: 8px; padding-top: 3px; }
 .status-grid .value { font-family: Consolas, monospace; font-size: 13px; }
-.status-grid .value.warn { color: var(--rec); }
+.status-grid .value.warn { color: var(--rec-ink); }
 .history-row {
   border: 2px solid var(--ink); background: var(--paper);
   padding: 10px 12px; margin-top: 8px;
@@ -204,7 +208,7 @@ body {
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .history-row .when { font-size: 8px; color: #6b6558; margin-top: 6px; }
-.history-row .email-tag { font-size: 7px; color: var(--oat-dark); }
+.history-row .email-tag { font-size: 7px; color: var(--oat-ink); }
 #history-clear { margin-top: 14px; }
 
 .body { display: flex; flex: 1; min-height: 0; }
@@ -214,7 +218,14 @@ body {
   border-right: 3px solid var(--ink);
   display: flex; flex-direction: column; gap: 16px;
   overflow-y: auto;
+  scroll-padding: 90px 0 110px;
   position: relative; z-index: 1;
+}
+.rail-head, .rail-foot { position: sticky; z-index: 2; background: var(--paper); }
+.rail-head { top: -18px; margin-top: -18px; padding-top: 18px; }
+.rail-foot {
+  bottom: -18px; margin-bottom: -18px; padding: 8px 6px 18px 0;
+  display: flex; flex-direction: column; gap: 10px;
 }
 .stage {
   flex: 1; min-width: 0; min-height: 0;
@@ -231,7 +242,7 @@ body {
   font-size: 15px;
   padding: 8px;
 }
-.field input[type="text"]:focus { outline: 3px solid var(--oat); outline-offset: 0; }
+.field input[type="text"]:focus { outline: 3px solid var(--ink); outline-offset: 0; }
 .hint { font-size: 12px; color: #6b6558; margin-top: 5px; }
 .check { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 8px; position: relative; }
 .check input { position: absolute; opacity: 0; }
@@ -240,7 +251,8 @@ body {
   border: 3px solid var(--ink); background: #fff;
 }
 .check input:checked + .box { background: var(--sprout); box-shadow: inset 0 0 0 3px #fff; }
-.check input:focus-visible + .box { outline: 3px solid var(--oat); }
+.check input:focus-visible + .box { outline: 3px solid var(--ink); }
+.check:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }
 
 .btn {
   font-family: "Pixel", Consolas, monospace;
@@ -253,13 +265,13 @@ body {
   text-align: center;
 }
 .btn:active { transform: translate(3px, 3px); box-shadow: 1px 1px 0 var(--ink); }
-.btn:focus-visible { outline: 3px solid var(--oat); outline-offset: 2px; }
+.btn:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .btn:disabled {
   cursor: wait; opacity: 0.55; box-shadow: 2px 2px 0 var(--ink);
   transform: none;
 }
 .btn.start { background: var(--oat); }
-.btn.stop { background: var(--rec); color: #fff; display: none; }
+.btn.stop { background: var(--rec-ink); color: #fff; display: none; }
 
 .settings-view { display: none; }
 .settings-card {
@@ -300,7 +312,7 @@ body {
 .modifier-option input:checked + span {
   background: var(--oat); box-shadow: 3px 3px 0 var(--ink);
 }
-.modifier-option input:focus-visible + span { outline: 3px solid var(--sprout); }
+.modifier-option input:focus-visible + span { outline: 3px solid var(--ink); }
 .hotkey-preview {
   border: 3px solid var(--ink); background: var(--screen); color: var(--screen-hi);
   padding: 11px; margin-bottom: 18px; text-align: center; font-size: 11px;
@@ -310,10 +322,10 @@ body {
   padding: 12px 14px; margin-top: 10px;
 }
 .shortcut-row.editing { box-shadow: 4px 4px 0 var(--ink); }
-.shortcut-head { display: flex; gap: 10px; align-items: center; }
+.shortcut-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .shortcut-name { flex: 1; font-size: 9px; }
 .shortcut-chord {
-  font-family: Consolas, monospace; font-size: 13px; white-space: nowrap;
+  font-family: Consolas, monospace; font-size: 13px; min-width: 0; overflow-wrap: anywhere;
 }
 .shortcut-chord.off { color: #6b6558; }
 .shortcut-row .modifier-grid { margin: 12px 0 8px; }
@@ -324,9 +336,9 @@ body {
   border: 3px solid var(--ink); background: var(--screen); color: var(--screen-hi);
   padding: 11px; margin: 16px 0 4px; text-align: center; font-size: 10px;
 }
-.dictation-status.live { background: var(--rec); color: #fff; }
+.dictation-status.live { background: var(--rec-ink); color: #fff; }
 .dictation-status.busy { color: var(--oat); }
-.dictation-status.failed { color: var(--rec); }
+.dictation-status.failed { color: #FF9B9E; }
 .subhead {
   font-size: 9px; margin: 22px 0 4px; padding-top: 14px;
   border-top: 3px solid var(--ink);
@@ -347,8 +359,8 @@ body {
 }
 .vocabulary-row .heard { color: #6b6558; }
 .settings-message { min-height: 18px; margin-top: 14px; font-size: 8px; }
-.settings-message.error { color: var(--rec); }
-.settings-message.saved { color: var(--sprout); }
+.settings-message.error { color: var(--rec-ink); }
+.settings-message.saved { color: var(--sprout-ink); }
 .settings-view .btn:disabled { cursor: not-allowed; }
 .compact-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 .compact-row input, .compact-row select, .roster-tools input, .roster-tools select {
@@ -360,7 +372,7 @@ body {
   font-family: "Pixel", Consolas, monospace; font-size: 7px; padding: 7px;
 }
 .mini.primary { background: var(--oat); }
-.mini.danger { color: var(--rec); }
+.mini.danger { color: var(--rec-ink); }
 .mini:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .help { margin-top: 10px; }
@@ -370,7 +382,7 @@ body {
 }
 .help summary::-webkit-details-marker { display: none; }
 .help summary::before { content: "[?] "; }
-.help summary:focus-visible { outline: 2px solid var(--oat); }
+.help summary:focus-visible { outline: 2px solid var(--ink); }
 .help[open] summary { margin-bottom: 5px; }
 .help .hint { margin-top: 0; }
 
@@ -391,7 +403,7 @@ body {
 }
 .library-row .name, .setup-roster-row .name { flex: 1; min-width: 0; }
 .profile-pill { font-size: 7px; color: #6b6558; }
-.profile-pill.ready { color: var(--sprout); }
+.profile-pill.ready { color: var(--sprout-ink); }
 .enrollment-status {
   border: 2px solid var(--ink); background: var(--paper); padding: 8px;
   margin-top: 10px; display: flex; flex-direction: column; gap: 6px;
@@ -403,7 +415,8 @@ body {
 .enrollment-status.done .bar-fill { background: var(--sprout); width: 100% !important; }
 .enrollment-status .foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .roster-tools { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-.setup-roster-row.untrained, .setup-roster-row.learning { background: #d2d0ca; color: #68645c; }
+.setup-roster-row.untrained, .setup-roster-row.learning { background: #d2d0ca; color: var(--muted); }
+.setup-roster-row.untrained .profile-pill, .setup-roster-row.learning .profile-pill { color: var(--muted); }
 
 .row-btn {
   width: 100%; text-align: left; cursor: pointer;
@@ -414,7 +427,7 @@ body {
 .row-btn::before { content: "[+]"; flex: none; }
 .row-btn[aria-expanded="true"]::before { content: "[-]"; }
 .row-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.row-btn:focus-visible { outline: 3px solid var(--oat); outline-offset: 2px; }
+.row-btn:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 
 .options { display: flex; flex-direction: column; gap: 6px; }
 .options[hidden] { display: none; }
@@ -444,7 +457,7 @@ body {
   box-shadow: 0 4px #6b6558, 0 8px #6b6558,
               4px 0 #6b6558, 4px 4px #6b6558, 4px 8px #6b6558;
 }
-.grip:focus-visible { outline: 2px solid var(--oat); }
+.grip:focus-visible { outline: 2px solid var(--ink); }
 
 .check-row { display: flex; gap: 16px; align-items: center; }
 .group-card { border: 2px dashed var(--ink); padding: 10px; margin-top: 10px; }
@@ -456,7 +469,7 @@ body {
 .group-card > summary::before { content: "[+]"; flex: none; }
 .group-card[open] > summary::before { content: "[-]"; }
 .group-card > summary .count { margin-left: auto; color: #6b6558; font-size: 7px; }
-.group-card > summary:focus-visible { outline: 2px solid var(--oat); }
+.group-card > summary:focus-visible { outline: 2px solid var(--ink); }
 .group-card .group-body { margin-top: 10px; }
 .section-label {
   font-family: "Pixel", Consolas, monospace; font-size: 7px; color: #6b6558;
@@ -469,8 +482,14 @@ body {
 .bank-row .pixel { flex: 1; text-align: center; font-size: 8px; }
 
 .live { display: none; flex-direction: column; gap: 16px; }
-.counter { font-size: 20px; text-align: center; padding: 10px 0; }
+.counter { font-size: 20px; text-align: center; padding: 10px 0 4px; }
 .rec-row { display: flex; justify-content: center; align-items: center; gap: 8px; font-size: 10px; }
+body.offline .rec-dot { animation: none; background: var(--ink); }
+.offline-banner {
+  background: var(--rec-ink); color: #fff; border: 3px solid var(--ink);
+  padding: 8px 10px; font-size: 8px; text-align: center;
+  margin: 18px 42px 0 18px;
+}
 .rec-dot {
   width: 12px; height: 12px; background: var(--rec);
   animation: blink 1s steps(2, start) infinite;
@@ -482,7 +501,7 @@ body {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   border: 3px solid var(--ink);
   background: #fff;
-  padding: 10px;
+  padding: 6px 8px;
   font-family: "Pixel", Consolas, monospace;
   font-size: 9px;
   line-height: 1.6;
@@ -495,7 +514,7 @@ body {
   flex: 1 1 auto; min-width: 0;
   overflow-wrap: anywhere;
 }
-.chip:focus-visible { outline: 3px solid var(--oat); }
+.chip:focus-visible { outline: 3px solid var(--ink); }
 .chip .slot { font-size: 8px; color: #6b6558; flex: none; }
 .chip .dot { width: 10px; height: 10px; margin-left: auto; flex: none; visibility: hidden; }
 .chip.active { background: var(--oat); box-shadow: 3px 3px 0 var(--ink); }
@@ -508,15 +527,15 @@ body {
 }
 .chip.ghost .slot { color: #6b6558; }
 .chip.ghost:hover { border-style: solid; background: #fff; color: var(--ink); }
-.chip.untrained, .chip.learning { background: #c9c7c1; color: #66625b; }
-.chip.learning { border-style: dashed; }
+.chip.untrained, .chip.learning { border-style: dashed; }
+.chip.active.untrained, .chip.active.learning { background: var(--oat); }
 .chip .progress {
   font-size: 7px; margin-left: auto; flex: 0 1 auto; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .chip .progress + .dot { margin-left: 0; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 7px; align-items: stretch; container-type: inline-size; }
-.chip-row .chip { flex: 1 1 200px; width: auto; min-width: 0; }
+.chip-row .chip { flex: 1 1 150px; width: auto; min-width: 0; }
 @container (max-width: 240px) {
   .chip .progress { display: none; }
 }
@@ -528,7 +547,7 @@ body {
   flex: 1; min-width: 0; border: 3px solid var(--ink); background: #fff;
   font-family: Consolas, monospace; font-size: 14px; padding: 7px;
 }
-.chip-row.editing input:focus { outline: 3px solid var(--oat); }
+.chip-row.editing input:focus { outline: 3px solid var(--ink); }
 #live-add-row { margin-top: 2px; }
 
 .notes-tab {
@@ -549,16 +568,17 @@ body {
   padding: 18px; display: flex; flex-direction: column; gap: 12px;
 }
 .notes-drawer.open { transform: translateX(0); }
+body.notes-open .notes-tab { right: min(320px, 86vw); }
 @media (min-width: 1050px) {
   .console { transition: margin-right 0.2s ease; }
   body.notes-open .console { margin-right: 320px; }
   body.notes-open .notes-tab { right: 320px; }
 }
-.notes-header { font-size: 11px; }
+.notes-header { font-size: 11px; display: flex; justify-content: space-between; align-items: center; }
 .notes-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .notes-entry { font-size: 12px; border-bottom: 1px solid #d8d3c6; padding-bottom: 6px; }
 .notes-entry .t {
-  color: var(--oat-dark); font-family: "Pixel", Consolas, monospace;
+  color: var(--oat-ink); font-family: "Pixel", Consolas, monospace;
   font-size: 8px; display: block; margin-bottom: 3px;
 }
 #notes-form { display: flex; flex-direction: column; gap: 8px; }
@@ -570,9 +590,24 @@ body {
 #notes-hint { font-size: 8px; }
 
 .statusline { font-size: 8px; min-height: 14px; }
-.statusline .saved { color: var(--sprout); }
+.tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tool-message { font-size: 7px; }
+.find { margin-left: auto; display: flex; gap: 8px; align-items: center; min-width: 0; font-size: 7px; }
+.find input {
+  width: 150px; max-width: 100%; border: 2px solid var(--ink); background: #fff;
+  font-family: Consolas, monospace; font-size: 13px; padding: 5px 7px;
+}
+.statusline .saved { color: var(--sprout-ink); }
+.screen-wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.new-lines {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 6;
+  white-space: nowrap; cursor: pointer; background: var(--oat); color: var(--ink);
+  border: 3px solid var(--ink); box-shadow: 3px 3px 0 var(--ink);
+  padding: 7px 10px; font-size: 8px;
+}
 .screen {
   flex: 1;
+  overflow-anchor: none;
   position: relative;
   background: var(--screen);
   border: 3px solid var(--ink);
@@ -591,10 +626,18 @@ body {
   font-size: 10px;
   text-align: center;
 }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.screen :focus-visible, .new-lines:focus-visible { outline-color: var(--screen-hi); }
+.line-picker :focus-visible { outline-color: var(--ink); }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
 .line { word-wrap: break-word; position: relative; }
 .line[tabindex]:hover, .line[tabindex]:focus-visible {
-  outline: 2px solid var(--screen-dim); outline-offset: 2px; cursor: pointer;
+  outline: 2px solid var(--screen-hi); outline-offset: 2px; cursor: pointer;
 }
+.screen.readonly .line[tabindex]:hover { outline: none; cursor: auto; }
 .line-picker {
   position: absolute; z-index: 5; left: 16px; right: 16px;
   display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
@@ -629,9 +672,14 @@ body {
 @media (max-width: 760px) {
   .body { flex-direction: column; overflow-y: auto; }
   .rail {
-    width: 100%; overflow: visible;
+    width: 100%; flex: none; overflow: visible;
     border-right: none; border-bottom: 3px solid var(--ink);
   }
+  .stage { flex: none; }
+  .rail-head { top: 0; }
+  .rail-foot { bottom: 0; }
+  .info-view, .dictation-view, .settings-view { padding: 16px 28px 16px 12px; }
+  .settings-card { padding: 12px; }
   .screen { min-height: 300px; }
   .modifier-grid, .model-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -640,14 +688,15 @@ body {
 <body>
 <button type="button" class="notes-tab pixel" id="notes-tab" aria-expanded="false" aria-controls="notes-drawer">NOTES</button>
 <aside class="notes-drawer" id="notes-drawer" aria-hidden="true">
-  <div class="notes-header pixel">MEETING NOTES</div>
+  <div class="notes-header pixel">MEETING NOTES<button type="button" class="mini" id="notes-close" aria-label="Close notes">&times;</button></div>
   <div class="notes-list" id="notes-list"></div>
   <form id="notes-form">
-    <textarea id="notes-input" rows="3" placeholder="Jot a note… (Enter to file, Shift+Enter for a new line)" disabled></textarea>
+    <textarea id="notes-input" rows="3" aria-label="Meeting note" placeholder="Jot a note… (Enter to file, Shift+Enter for a new line)" disabled></textarea>
     <button type="submit" class="btn start" id="notes-submit" disabled>+ NOTE</button>
     <div class="hint pixel" id="notes-hint">START A MEETING TO ADD TIMESTAMPED NOTES</div>
   </form>
 </aside>
+<div class="sr-only" id="announcer" aria-live="polite"></div>
 <div class="console">
   <header class="header">
     <div class="sprite" aria-hidden="true"></div>
@@ -666,6 +715,7 @@ body {
     <button class="nav-btn info" id="nav-info" type="button" role="tab" aria-selected="false" title="Status and shortcuts"><span class="nav-glyph info" aria-hidden="true"></span><span class="nav-label pixel">INFO</span></button>
   </nav>
   <div class="section-host">
+  <div class="offline-banner pixel" id="offline" role="alert" hidden>NOT CONNECTED — OAT-NOTES STOPPED RESPONDING</div>
 
   <section class="info-view" id="info-view">
     <div class="settings-card">
@@ -735,12 +785,16 @@ body {
           </label>
         </div>
         <div class="hint" id="cleanup-hint" style="margin-bottom:16px;display:none"></div>
-        <button type="submit" class="btn start" id="start-btn">&#9654; START MEETING</button>
+        <div class="rail-foot">
+          <button type="submit" class="btn start" id="start-btn">&#9654; START MEETING</button>
+        </div>
       </form>
 
       <div class="live" id="live">
-        <div class="rec-row pixel"><span class="rec-dot"></span> REC</div>
-        <div class="counter pixel" id="counter">00:00:00</div>
+        <div class="rail-head">
+          <div class="rec-row pixel"><span class="rec-dot"></span> <span id="rec-label">REC</span></div>
+          <div class="counter pixel" id="counter">00:00:00</div>
+        </div>
         <div class="players" id="players"></div>
         <div class="compact-row" id="live-add-row">
           <input type="text" id="live-person-search" list="live-person-options" aria-label="Add a person to the meeting" placeholder="Add person">
@@ -752,15 +806,19 @@ body {
           <span class="pixel" id="bank-label">SLOTS 1–9</span>
           <button type="button" class="mini" id="bank-next">NEXT ]</button>
         </div>
-        <button class="btn stop" id="stop-btn" style="display:block">&#9632; END MEETING</button>
-        <button type="button" class="mini danger" id="discard-btn" style="width:100%">SKIP SAVE (DISCARD)</button>
+        <div class="rail-foot">
+          <button class="btn stop" id="stop-btn" style="display:block">&#9632; END MEETING</button>
+          <button type="button" class="mini danger" id="discard-btn" style="width:100%">SKIP SAVE (DISCARD)</button>
+        </div>
       </div>
 
       <div class="live" id="backfill">
         <div class="pixel" style="font-size:9px" id="backfill-title">NAME YOUR GUESTS</div>
         <div id="guest-fields" style="display:flex;flex-direction:column;gap:12px"></div>
-        <button class="btn start" id="finalize-btn">&#9654; SAVE TRANSCRIPT</button>
-        <button type="button" class="mini danger" id="give-up-btn" style="width:100%" hidden>GIVE UP ON SAVING</button>
+        <div class="rail-foot">
+          <button class="btn start" id="finalize-btn">&#9654; SAVE TRANSCRIPT</button>
+          <button type="button" class="mini danger" id="give-up-btn" style="width:100%" hidden>GIVE UP ON SAVING</button>
+        </div>
       </div>
     </aside>
 
@@ -770,11 +828,24 @@ body {
         <button type="button" class="mini" id="recovery-dismiss">DISMISS</button>
       </div>
       <div class="statusline pixel" id="statusline"></div>
-      <div class="screen" id="screen" aria-live="polite">
+      <div class="tools">
+        <button type="button" class="mini" id="copy-btn" title="Copy the transcript in the order it was said">COPY</button>
+        <button type="button" class="mini" id="open-file-btn" hidden>OPEN FILE</button>
+        <button type="button" class="mini" id="open-folder-btn" hidden>FOLDER</button>
+        <span class="tool-message pixel" id="tool-message" role="status"></span>
+        <span class="find pixel">
+          <span id="find-count" role="status"></span>
+          <input type="search" id="find" placeholder="FIND" aria-label="Find in the transcript" autocomplete="off">
+        </span>
+      </div>
+      <div class="screen-wrap">
+      <button type="button" class="new-lines pixel" id="new-lines" hidden></button>
+      <div class="screen" id="screen">
         <div class="empty pixel" id="empty">
           <div id="empty-title">INSERT MEETING</div>
           <div id="empty-sub">&#9654; PRESS START</div>
         </div>
+      </div>
       </div>
     </main>
   </div>
@@ -832,6 +903,7 @@ body {
         <input type="text" id="library-new-name" placeholder="Speaker name">
         <button type="button" class="mini" id="library-create">ADD SPEAKER</button>
       </div>
+      <div class="settings-message pixel" id="library-message" role="status"></div>
       <input type="text" id="library-search" class="list-filter" placeholder="Filter speakers…" aria-label="Filter the speaker list" style="display:none">
       <div id="enrollment-status"></div>
       <div class="library-list" id="library-list"></div>
@@ -843,6 +915,7 @@ body {
         <input type="text" id="group-new-name" placeholder="Group name">
         <button type="button" class="mini" id="group-create">ADD GROUP</button>
       </div>
+      <div class="settings-message pixel" id="group-message" role="status"></div>
       <div class="group-list" id="group-list"></div>
     </div>
   </section>
@@ -877,7 +950,6 @@ let rosterFocus = null;
 let editingShortcut = null;
 let editingSpeaker = null;
 let speakerDraft = "";
-let speakerCaret = null;
 let shortcutDraft = [];
 let dictationHistory = [];
 let dictationReset = null;
@@ -888,6 +960,12 @@ let groupOptionsOpen = false;
 let personResults = [];
 let personActive = -1;
 let pickingLineId = null;
+let unseenLines = 0;
+let highestLineId = -1;
+let linesEditable = false;
+let findQuery = "";
+let connected = true;
+let renderedSettings = null;
 const openGroups = new Set();
 const LIBRARY_FILTER_THRESHOLD = 6;
 
@@ -896,24 +974,119 @@ function post(path, body) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body || {}),
-  }).then((r) => r.json());
+  }).then(
+    (r) => r.json().then(
+      (result) => (r.ok || result.error ? result : { error: `oat-notes failed (${r.status})` }),
+      () => ({ error: `oat-notes failed (${r.status})` }),
+    ),
+    () => ({ error: "can't reach oat-notes — check that it is running" }),
+  );
 }
 
-function refreshState() {
-  return fetch("/api/state").then((r) => r.json()).then((s) => {
-    if (!showError(s)) applyState(s);
+const inFlight = new Set();
+
+function recordBlocked() {
+  return !!state.recording || !!state.saving || enrollmentBusy() || state.speaker_model_status !== "ready";
+}
+
+function blockedByState(id) {
+  if (id === "start-btn") return state.model_status !== "ready";
+  if (id === "notes-submit") return !state.recording;
+  return id.startsWith("record-") && recordBlocked();
+}
+
+function whileBusy(button, start) {
+  if (inFlight.has(button.id)) return Promise.resolve();
+  inFlight.add(button.id);
+  button.disabled = true;
+  return start().finally(() => {
+    inFlight.delete(button.id);
+    ($(button.id) || button).disabled = blockedByState(button.id);
   });
 }
+
+const LINE_EVENTS = new Set(["line", "line_update", "line_drop"]);
+const REPLAYED_EVENTS = new Set([...LINE_EVENTS,
+  "note", "speaker", "hotkey_bank", "profile_learning", "health"]);
+let refreshing = null;
+let refreshAgain = false;
+let inTransit = [];
+
+function refreshState() {
+  if (refreshing) {
+    refreshAgain = true;
+    return refreshing;
+  }
+  refreshing = fetch("/api/state")
+    .then((r) => r.json())
+    .then((snapshot) => {
+      applyState(snapshot);
+      inTransit.forEach(applyEvent);
+    }, () => {})
+    .finally(() => {
+      refreshing = null;
+      inTransit = [];
+      if (!refreshAgain) return undefined;
+      refreshAgain = false;
+      return refreshState();
+    });
+  return refreshing;
+}
+
+function mergeSpeaker(update) {
+  const speaker = state.speakers[update.index];
+  if (speaker) Object.assign(speaker, update, { id: speaker.id, name: speaker.name });
+  const saved = librarySpeakers().find((item) => item.id && item.id === update.id);
+  if (saved) {
+    saved.profile_state = update.profile_state;
+    saved.enrollment_seconds = update.enrollment_seconds;
+  }
+}
+
+function keepFocus(render) {
+  const held = document.activeElement;
+  const key = held && held.getAttribute && held.getAttribute("data-focus");
+  const typed = key && held.type === "text"
+    ? [held.value, held.selectionStart, held.selectionEnd]
+    : null;
+  render();
+  if (!key || held.isConnected) return;
+  const next = document.querySelector(`[data-focus="${CSS.escape(key)}"]`);
+  if (!next || next.disabled) return;
+  if (typed) {
+    next.value = typed[0];
+    next.setSelectionRange(typed[1], typed[2]);
+  }
+  next.focus();
+}
+
+const ERROR_SHOWN_MS = 6000;
+let errorReset = null;
 
 function showError(result, target) {
   if (!result.error) return false;
   (target || $("statusline")).textContent = result.error.toUpperCase();
+  if (!target && state.recording) {
+    clearTimeout(errorReset);
+    errorReset = setTimeout(() => {
+      clearError();
+      $("statusline").textContent = "";
+      renderHealth();
+    }, ERROR_SHOWN_MS);
+  }
   return true;
 }
 
+function clearError() {
+  clearTimeout(errorReset);
+  errorReset = null;
+}
+
 function applySaved(result) {
-  if (!result.error) return applyState(result);
-  return refreshState().then(() => showError(result));
+  return refreshState().then(() => {
+    showSaving(!!state.saving);
+    return showError(result);
+  });
 }
 
 function showSettingsError(result, message) {
@@ -921,11 +1094,12 @@ function showSettingsError(result, message) {
   const target = message || $("settings-message");
   target.textContent = result.error.toUpperCase();
   target.className = "settings-message pixel error";
+  target.scrollIntoView?.({ block: "nearest" });
   return true;
 }
 
-function applyOrShowError(result) {
-  if (!showError(result)) applyState(result);
+function refreshOrShowError(result) {
+  if (!showError(result)) return refreshState();
 }
 
 function nameMatches(name, query, mode) {
@@ -992,6 +1166,15 @@ function shortcutChord(shortcut) {
 }
 
 function renderShortcuts() {
+  keepFocus(drawShortcuts);
+}
+
+function focusKey(key) {
+  const target = document.querySelector(`[data-focus="${key}"]`);
+  if (target) target.focus();
+}
+
+function drawShortcuts() {
   $("shortcut-list").innerHTML = SHORTCUTS.map(shortcutHtml).join("");
   SHORTCUTS.forEach(bindShortcutRow);
 }
@@ -1005,7 +1188,7 @@ function shortcutHtml(shortcut) {
     return `<div class="shortcut-row"><div class="shortcut-head">` +
       `<span class="shortcut-name pixel">${shortcut.name}</span>` +
       `<span class="shortcut-chord${current === "OFF" ? " off" : ""}">${escapeHtml(current)}</span>` +
-      `<button type="button" class="mini" data-edit="${shortcut.id}"${locked ? " disabled" : ""}>EDIT</button>` +
+      `<button type="button" class="mini" data-edit="${shortcut.id}" data-focus="shortcut-edit-${shortcut.id}"${locked ? " disabled" : ""}>EDIT</button>` +
       `</div></div>`;
   }
   const empty = shortcut.allowEmpty ? "OFF" : "CHOOSE A MODIFIER";
@@ -1017,13 +1200,14 @@ function shortcutHtml(shortcut) {
     `<div class="modifier-grid" data-grid="${shortcut.id}">` +
     ["ctrl", "alt", "shift", "win"].map((modifier) =>
       `<label class="modifier-option pixel"><input type="checkbox" value="${modifier}"` +
+      ` data-focus="shortcut-${shortcut.id}-${modifier}"` +
       `${shortcutDraft.includes(modifier) ? " checked" : ""}><span>${modifier.toUpperCase()}</span></label>`
     ).join("") +
     `</div>` +
     `<div class="hotkey-preview pixel">${escapeHtml(preview)}</div>` +
     `<div class="shortcut-actions">` +
-    `<button type="button" class="btn start" data-save="${shortcut.id}">SAVE</button>` +
-    `<button type="button" class="mini" data-cancel="${shortcut.id}">CANCEL</button>` +
+    `<button type="button" class="btn start" data-save="${shortcut.id}" data-focus="shortcut-save-${shortcut.id}">SAVE</button>` +
+    `<button type="button" class="mini" data-cancel="${shortcut.id}" data-focus="shortcut-cancel-${shortcut.id}">CANCEL</button>` +
     `</div><div class="shortcut-note">${shortcut.note}</div></div>`;
 }
 
@@ -1035,6 +1219,7 @@ function bindShortcutRow(shortcut) {
       editingShortcut = shortcut.id;
       shortcutDraft = shortcutChord(shortcut);
       renderShortcuts();
+      focusKey(`shortcut-${shortcut.id}-ctrl`);
     };
     return;
   }
@@ -1051,9 +1236,11 @@ function bindShortcutRow(shortcut) {
 }
 
 function closeShortcutEditor() {
+  const closed = editingShortcut;
   editingShortcut = null;
   shortcutDraft = [];
   renderShortcuts();
+  focusKey(`shortcut-edit-${closed}`);
 }
 
 function saveShortcut(shortcut) {
@@ -1067,9 +1254,11 @@ function saveShortcut(shortcut) {
     if (showSettingsError(result, message)) return;
     editingShortcut = null;
     shortcutDraft = [];
-    applyState(result);
-    message.textContent = `SAVED — ${result.settings[shortcut.label]}`.toUpperCase();
-    message.className = "settings-message pixel saved";
+    refreshState().then(() => {
+      renderShortcuts();
+      message.textContent = `SAVED — ${result.settings[shortcut.label]}`.toUpperCase();
+      message.className = "settings-message pixel saved";
+    });
   });
 }
 
@@ -1101,8 +1290,10 @@ function libraryGroups() {
 
 function profileText(speaker) {
   if (speaker.profile_state === "ready") return "READY";
+  const heard = Number(speaker.enrollment_seconds || 0);
+  if (!heard) return "NOT LEARNED";
   const goal = Number((state.library || {}).ready_seconds || 5);
-  return `${Number(speaker.enrollment_seconds || 0).toFixed(1)} / ${goal.toFixed(1)}s`;
+  return `LEARNING ${heard.toFixed(1)}/${goal.toFixed(1)}s`;
 }
 
 function addRosterSpeaker(speaker) {
@@ -1196,14 +1387,14 @@ function renderSetupRoster() {
   }
 }
 
-function applyLibraryResult(result, message) {
-  if (showSettingsError(result)) return false;
-  applyState(result);
-  if (message) {
-    $("settings-message").textContent = message;
-    $("settings-message").className = "settings-message pixel saved";
-  }
-  return true;
+function applyLibraryResult(result, message, where = "library-message") {
+  const target = $(where);
+  if (showSettingsError(result, target)) return Promise.resolve(false);
+  return refreshState().then(() => {
+    target.textContent = message;
+    target.className = "settings-message pixel saved";
+    return true;
+  });
 }
 
 function saveGroup(group) {
@@ -1211,7 +1402,7 @@ function saveGroup(group) {
     id: group.id,
     name: group.name,
     members: group.members.map((member) => ({ speaker_id: member.speaker_id })),
-  }).then((result) => applyLibraryResult(result, "GROUP SAVED"));
+  }).then((result) => applyLibraryResult(result, "GROUP SAVED", "group-message"));
 }
 
 const ENROLLMENT_TERMINAL = new Set(["done", "stopped", "error"]);
@@ -1231,7 +1422,7 @@ function renderEnrollmentStatus() {
   const pct = Math.min(100, Math.round((captured / target) * 100));
   let headline;
   if (enrollment.phase === "listening") headline = `LISTENING FOR ${enrollment.name.toUpperCase()}'S VOICE…`;
-  else if (enrollment.phase === "rejected") headline = enrollment.reason === "too loud" ? "TOO LOUD — MOVE BACK A BIT" : "TOO QUIET — KEEP TALKING";
+  else if (enrollment.phase === "rejected") headline = enrollment.reason === "too loud" ? "TOO LOUD — MOVE BACK A BIT" : "TOO SHORT — KEEP TALKING";
   else if (enrollment.phase === "captured") headline = `CAPTURING ${enrollment.name.toUpperCase()}… ${captured.toFixed(1)}s / ${target.toFixed(1)}s`;
   else if (enrollment.phase === "done") headline = `✔ TRAINED — ${enrollment.name.toUpperCase()} (${captured.toFixed(1)}s CAPTURED)`;
   else if (enrollment.phase === "stopped") headline = "STOPPED — NO USABLE AUDIO CAPTURED";
@@ -1246,18 +1437,25 @@ function renderEnrollmentStatus() {
   if (terminal) {
     $("enrollment-dismiss").onclick = () => { state.enrollment = null; renderEnrollmentStatus(); renderLibrarySettings(); };
   } else {
-    $("enrollment-stop").onclick = () => post("/api/library/speakers/record/stop", {});
+    $("enrollment-stop").onclick = () =>
+      post("/api/library/speakers/record/stop", {}).then((r) => showSettingsError(r, $("library-message")));
   }
 }
 
-function startRecording(speaker) {
-  post("/api/library/speakers/record/start", { id: speaker.id }).then(showSettingsError);
+function startRecording(speaker, button) {
+  whileBusy(button, () =>
+    post("/api/library/speakers/record/start", { id: speaker.id })
+      .then((r) => showSettingsError(r, $("library-message"))));
 }
 
 function renderLibrarySettings() {
+  keepFocus(drawLibrarySettings);
+}
+
+function drawLibrarySettings() {
   renderEnrollmentStatus();
   const disabled = !!state.recording || !!state.saving || enrollmentBusy();
-  const recordDisabled = disabled || state.speaker_model_status !== "ready";
+  const recordDisabled = recordBlocked();
   const list = $("library-list");
   list.innerHTML = "";
   const people = librarySpeakers();
@@ -1287,20 +1485,25 @@ function renderLibrarySettings() {
     record.title = trained
       ? `Add another voice sample for ${speaker.name}`
       : `Record ${speaker.name}'s voice profile`;
-    record.onclick = () => startRecording(speaker);
+    record.id = `record-${speaker.id}`;
+    record.dataset.focus = record.id;
+    record.onclick = () => startRecording(speaker, record);
     const rename = document.createElement("button");
     rename.type = "button"; rename.className = "mini"; rename.textContent = "RENAME"; rename.disabled = disabled;
+    rename.dataset.focus = `rename-${speaker.id}`;
     rename.onclick = () => {
       const name = window.prompt("Speaker name", speaker.name);
       if (name && name.trim()) post("/api/library/speakers/update", { id: speaker.id, name: name.trim() }).then((r) => applyLibraryResult(r, "SPEAKER RENAMED"));
     };
     const reset = document.createElement("button");
     reset.type = "button"; reset.className = "mini"; reset.textContent = "RESET VOICE"; reset.disabled = disabled;
+    reset.dataset.focus = `reset-voice-${speaker.id}`;
     reset.onclick = () => {
       if (window.confirm(`Reset ${speaker.name}'s saved voice profile?`)) post("/api/library/speakers/reset", { id: speaker.id }).then((r) => applyLibraryResult(r, "VOICE PROFILE RESET"));
     };
     const remove = document.createElement("button");
     remove.type = "button"; remove.className = "mini danger"; remove.textContent = "DELETE"; remove.disabled = disabled;
+    remove.dataset.focus = `delete-${speaker.id}`;
     remove.onclick = () => {
       if (window.confirm(`Delete ${speaker.name} from the local library?`)) {
         setupRoster = setupRoster.filter((entry) => entry.speaker_id !== speaker.id);
@@ -1313,6 +1516,7 @@ function renderLibrarySettings() {
     const more = document.createElement("button");
     more.type = "button"; more.className = "mini"; more.textContent = "⋯";
     more.setAttribute("aria-expanded", "false");
+    more.dataset.focus = `more-${speaker.id}`;
     more.title = `More actions for ${speaker.name}`;
     more.setAttribute("aria-label", more.title);
     more.onclick = () => {
@@ -1351,6 +1555,7 @@ function renderLibrarySettings() {
     title.style.padding = "7px"; title.style.marginTop = "5px";
     title.style.fontFamily = "Consolas, monospace"; title.style.background = "#fff";
     title.setAttribute("aria-label", `Rename group ${group.name}`);
+    title.dataset.focus = `group-name-${group.id}`;
     title.onchange = () => { group.name = title.value.trim() || group.name; saveGroup(group); };
     body.append(nameLabel, title);
 
@@ -1366,6 +1571,7 @@ function renderLibrarySettings() {
         const target = index + delta;
         const button = document.createElement("button"); button.type = "button"; button.className = "mini"; button.textContent = label;
         button.title = `Move ${member.name} ${word} to slot ${target + 1}`;
+        button.dataset.focus = `move-${group.id}-${member.speaker_id}-${word}`;
         button.setAttribute("aria-label", button.title);
         button.disabled = disabled || target < 0 || target >= group.members.length;
         button.onclick = () => {
@@ -1376,6 +1582,7 @@ function renderLibrarySettings() {
       });
       const remove = document.createElement("button"); remove.type = "button"; remove.className = "mini danger"; remove.textContent = "×"; remove.disabled = disabled;
       remove.title = `Remove ${member.name} from ${group.name}`;
+      remove.dataset.focus = `member-remove-${group.id}-${member.speaker_id}`;
       remove.setAttribute("aria-label", remove.title);
       remove.onclick = () => { group.members.splice(index, 1); saveGroup(group); };
       row.appendChild(remove);
@@ -1384,6 +1591,7 @@ function renderLibrarySettings() {
     const addRow = document.createElement("div"); addRow.className = "compact-row";
     const select = document.createElement("select");
     select.setAttribute("aria-label", `Choose someone to add to ${group.name}`);
+    select.dataset.focus = `member-select-${group.id}`;
     librarySpeakers().filter((speaker) => !group.members.some((member) => member.speaker_id === speaker.id)).forEach((speaker) => {
       const option = document.createElement("option"); option.value = speaker.id; option.textContent = speaker.name; select.appendChild(option);
     });
@@ -1391,6 +1599,7 @@ function renderLibrarySettings() {
       const option = document.createElement("option"); option.textContent = "EVERYONE IS ALREADY A MEMBER"; select.appendChild(option);
     }
     const add = document.createElement("button"); add.type = "button"; add.className = "mini"; add.textContent = "+ MEMBER";
+    add.dataset.focus = `member-add-${group.id}`;
     add.disabled = disabled || !librarySpeakers().some((speaker) => !group.members.some((member) => member.speaker_id === speaker.id));
     add.onclick = () => {
       const speaker = librarySpeakers().find((item) => item.id === select.value);
@@ -1405,8 +1614,9 @@ function renderLibrarySettings() {
     dangerLabel.className = "section-label";
     dangerLabel.textContent = "REMOVE";
     const del = document.createElement("button"); del.type = "button"; del.className = "mini danger"; del.textContent = "DELETE GROUP"; del.disabled = disabled;
+    del.dataset.focus = `group-delete-${group.id}`;
     del.style.marginTop = "6px";
-    del.onclick = () => { if (window.confirm(`Delete group ${group.name}?`)) post("/api/library/groups/delete", { id: group.id }).then((r) => applyLibraryResult(r, "GROUP DELETED")); };
+    del.onclick = () => { if (window.confirm(`Delete group ${group.name}?`)) post("/api/library/groups/delete", { id: group.id }).then((r) => applyLibraryResult(r, "GROUP DELETED", "group-message")); };
     body.append(dangerLabel, del);
     card.appendChild(body);
     groupList.appendChild(card);
@@ -1429,6 +1639,10 @@ function renderSettings() {
 }
 
 function renderModelSettings() {
+  keepFocus(drawModelSettings);
+}
+
+function drawModelSettings() {
   const settings = state.settings || {};
   const models = settings.whisper_models || [];
   const chosen = settings.whisper_model;
@@ -1439,6 +1653,7 @@ function renderModelSettings() {
     option.className = "modifier-option pixel";
     option.innerHTML =
       `<input type="radio" name="whisper-model" value="${escapeHtml(model.name)}"` +
+      ` data-focus="model-${escapeHtml(model.name)}"` +
       `${model.name === chosen ? " checked" : ""}${state.recording || state.saving ? " disabled" : ""}>` +
       `<span>${escapeHtml(model.name.toUpperCase())}<br>${escapeHtml(model.label.toUpperCase())}</span>`;
     option.querySelector("input").onchange = () => saveModel(model.name);
@@ -1466,7 +1681,7 @@ function saveModel(name) {
   message.className = "settings-message pixel";
   post("/api/settings", { whisper_model: name }).then((result) => {
     if (showSettingsError(result, message)) return;
-    applyState(result);
+    refreshState().then(renderModelSettings);
   });
 }
 
@@ -1512,12 +1727,13 @@ const DICTATION_CLASSES = {
 };
 
 function refreshHistory() {
-  fetch("/api/dictation/history").then((r) => r.json()).then(applyHistory);
+  fetch("/api/dictation/history").then((r) => r.json()).then(applyHistory, () => {});
 }
 
 function applyHistory(payload) {
-  dictationHistory = (payload && payload.entries) || [];
-  if (payload && payload.limit) $("history-limit").textContent = payload.limit;
+  if (!payload || payload.error) return;
+  dictationHistory = payload.entries || [];
+  if (payload.limit) $("history-limit").textContent = payload.limit;
   renderHistory();
 }
 
@@ -1574,13 +1790,19 @@ function renderInfo() {
   if ((state.recovered || []).length) {
     rows.push(["RECOVERED", `${state.recovered.length} unsaved transcript(s)`, true]);
   }
-  $("info-status").innerHTML = statusRows(rows);
-  $("info-shortcuts").innerHTML = statusRows([
+  setHtml($("info-status"), statusRows(rows));
+  setHtml($("info-shortcuts"), statusRows([
     ["DICTATE", settings.dictation_label || "—", false],
     ["AS EMAIL", settings.dictation_email_label || "—", false],
     ["INSERT LAST", settings.dictation_replay_label || "—", false],
     ["SWITCH SPEAKER", settings.hotkey_label || "—", false],
-  ]);
+  ]));
+}
+
+function setHtml(element, html) {
+  if (element.dataset.rendered === html) return;
+  element.dataset.rendered = html;
+  element.innerHTML = html;
 }
 
 function statusRows(rows) {
@@ -1633,11 +1855,41 @@ function renderVocabulary() {
     .join("");
   list.querySelectorAll("[data-vocabulary]").forEach((button) => {
     button.onclick = () => {
-      vocabulary.splice(Number(button.dataset.vocabulary), 1);
-      dictationDirty = true;
-      renderVocabulary();
+      saveVocabulary(vocabulary.filter((pair, i) => i !== Number(button.dataset.vocabulary)));
     };
   });
+}
+
+function saveVocabulary(next) {
+  const previous = vocabulary;
+  const message = $("dictation-message");
+  vocabulary = next;
+  renderVocabulary();
+  return post("/api/settings", { dictation_vocabulary: next }).then((result) => {
+    if (showSettingsError(result, message)) {
+      vocabulary = previous;
+      renderVocabulary();
+      return false;
+    }
+    return refreshState().then(() => {
+      message.textContent = "VOCABULARY SAVED";
+      message.className = "settings-message pixel saved";
+      return true;
+    });
+  });
+}
+
+function addVocabularyPair() {
+  const heard = $("vocabulary-heard").value.trim();
+  const written = $("vocabulary-written").value.trim();
+  if (!heard) return;
+  whileBusy($("vocabulary-add"), () =>
+    saveVocabulary(vocabulary.concat([[heard, written]])).then((saved) => {
+      if (!saved) return;
+      $("vocabulary-heard").value = "";
+      $("vocabulary-written").value = "";
+      $("vocabulary-heard").focus();
+    }));
 }
 
 function lineHtml(line) {
@@ -1648,20 +1900,56 @@ function lineHtml(line) {
     const cls = guess ? "who guess" : unknown ? "who unknown" : "who";
     let title = "";
     if (guess) title = ' title="best-guess speaker (low confidence)"';
-    else if (unknown) title = ' title="Click to name this speaker"';
+    else if (unknown && linesEditable) title = ' title="Click to name this speaker"';
     who = `<span class="${cls}"${title}>${escapeHtml(line.label)}${guess ? "?" : ""}:</span> `;
   }
   return `<span class="t">[${line.time}]</span> ${who}${escapeHtml(line.text)}`;
 }
 
-function addLine(line, preserveViewport = true) {
-  $("empty").style.display = "none";
+function keepPlace(change) {
+  const screen = $("screen");
+  const atTop = screen.scrollTop < 12;
+  const anchor = atTop ? null : Array.from(screen.querySelectorAll(".line"))
+    .find((el) => !el.hidden && el.offsetTop + el.offsetHeight > screen.scrollTop);
+  const before = anchor ? anchor.offsetTop : 0;
+  change();
+  applyFind();
+  if (atTop) screen.scrollTop = 0;
+  else if (anchor && anchor.isConnected) screen.scrollTop += anchor.offsetTop - before;
+  anchorLinePicker();
+}
+
+function applyFind() {
+  let matches = 0;
+  $("screen").querySelectorAll(".line").forEach((el) => {
+    el.hidden = !!findQuery && !el.textContent.toLowerCase().includes(findQuery);
+    if (!el.hidden) matches += 1;
+  });
+  $("find-count").textContent = findQuery
+    ? `${matches} MATCH${matches === 1 ? "" : "ES"}`
+    : "";
+}
+
+function findInTranscript(query) {
+  keepPlace(() => { findQuery = query.trim().toLowerCase(); });
+}
+
+function paintLine(div, line) {
+  const html = lineHtml(line);
+  if (div.dataset.rendered === html) return false;
+  div.dataset.rendered = html;
+  div.innerHTML = html;
+  div.title = linesEditable ? LINE_CLICK_HINT : "";
+  return true;
+}
+
+function lineElement(line) {
   const div = document.createElement("div");
   div.className = "line";
+  paintLine(div, line);
   if (line.id !== undefined && line.id !== null) {
     div.dataset.lineId = line.id;
-    div.tabIndex = 0;
-    div.title = LINE_CLICK_HINT;
+    div.tabIndex = linesEditable ? 0 : -1;
     div.onclick = () => openLinePicker(div, line.id);
     div.onkeydown = (event) => {
       if (event.key !== "Enter") return;
@@ -1669,17 +1957,96 @@ function addLine(line, preserveViewport = true) {
       openLinePicker(div, line.id);
     };
   }
-  div.innerHTML = lineHtml(line);
-  const screen = $("screen");
-  const cursor = $("live-cursor");
-  const wasAtTop = screen.scrollTop < 12;
-  const previousHeight = screen.scrollHeight;
-  const anchor = cursor ? cursor.nextSibling : screen.firstChild;
-  screen.insertBefore(div, anchor);
-  if (preserveViewport) {
-    if (wasAtTop) screen.scrollTop = 0;
-    else screen.scrollTop += screen.scrollHeight - previousHeight;
+  return div;
+}
+
+function findLine(id) {
+  return $("screen").querySelector(`.line[data-line-id="${id}"]`);
+}
+
+function addLine(line) {
+  $("empty").style.display = "none";
+  const existing = findLine(line.id);
+  if (existing) {
+    keepPlace(() => paintLine(existing, line));
+    return;
   }
+  const screen = $("screen");
+  const wasAtTop = screen.scrollTop < 12;
+  const fresh = countNewLines([line]);
+  keepPlace(() => {
+    const cursor = $("live-cursor");
+    screen.insertBefore(lineElement(line), cursor ? cursor.nextSibling : screen.firstChild);
+  });
+  if (!wasAtTop && fresh.length && !findLine(line.id).hidden) showUnseen(unseenLines + 1);
+}
+
+function countNewLines(lines) {
+  const seen = highestLineId;
+  lines.forEach((line) => { highestLineId = Math.max(highestLineId, line.id); });
+  return lines.filter((line) => line.id > seen);
+}
+
+function announce(line) {
+  $("announcer").textContent = line.label ? `${line.label}: ${line.text}` : line.text;
+}
+
+function syncLines(lines) {
+  const screen = $("screen");
+  const wasAtTop = screen.scrollTop < 12;
+  const wanted = new Set(lines.map((line) => String(line.id)));
+  if (!lines.length) highestLineId = -1;
+  const fresh = countNewLines(lines);
+  keepPlace(() => {
+    const shown = new Map();
+    Array.from(screen.querySelectorAll(".line")).forEach((el) => {
+      if (wanted.has(String(el.dataset.lineId))) shown.set(String(el.dataset.lineId), el);
+      else el.remove();
+    });
+    const cursor = $("live-cursor");
+    let next = cursor ? cursor.nextSibling : screen.firstChild;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      let div = shown.get(String(lines[i].id));
+      if (div) {
+        paintLine(div, lines[i]);
+      } else {
+        div = lineElement(lines[i]);
+      }
+      if (div === next) next = div.nextSibling;
+      else screen.insertBefore(div, next);
+    }
+  });
+  $("empty").style.display = lines.length ? "none" : "";
+  const added = fresh.filter((line) => !findLine(line.id).hidden).length;
+  if (!lines.length) showUnseen(0);
+  else if (!wasAtTop && added) showUnseen(unseenLines + added);
+}
+
+function applyLineEvent(event) {
+  if (event.type === "line") {
+    addLine(event);
+    return;
+  }
+  const div = findLine(event.id);
+  if (!div) return;
+  keepPlace(() => {
+    if (event.type === "line_drop") {
+      div.remove();
+      return;
+    }
+    paintLine(div, event);
+    if (event.original) div.title = event.original;
+    div.classList.remove("cleaned");
+    void div.offsetWidth; // restart the flash animation
+    div.classList.add("cleaned");
+  });
+}
+
+function showUnseen(count) {
+  unseenLines = count;
+  const pill = $("new-lines");
+  pill.hidden = !count;
+  pill.textContent = `\u25B2 ${count} NEW LINE${count === 1 ? "" : "S"}`;
 }
 
 const LINE_CLICK_HINT = "Click to put this line on someone else";
@@ -1742,7 +2109,15 @@ function anchorLinePicker() {
     return;
   }
   line.classList.add("picking");
-  picker.style.top = `${line.offsetTop + line.offsetHeight + 4}px`;
+  if (line.hidden) return;
+  const screen = $("screen");
+  const bottom = screen.scrollTop + Math.min(screen.clientHeight,
+    window.innerHeight - screen.getBoundingClientRect().top);
+  let top = line.offsetTop + line.offsetHeight + 4;
+  if (top + picker.offsetHeight > bottom) {
+    top = Math.max(screen.scrollTop, line.offsetTop - picker.offsetHeight - 4);
+  }
+  picker.style.top = `${top}px`;
 }
 
 function assignLineToName(lineId, typed) {
@@ -1772,6 +2147,10 @@ function escapeHtml(text) {
 }
 
 function renderPlayers() {
+  keepFocus(drawPlayers);
+}
+
+function drawPlayers() {
   const players = $("players");
   players.innerHTML = "";
   const present = new Set(
@@ -1787,6 +2166,11 @@ function renderPlayers() {
   const bank = Number(state.hotkey_bank || 0);
   const firstSlot = bank * 9;
   $("bank-label").textContent = `SLOTS ${firstSlot + 1}–${firstSlot + 9}`;
+  const lastBank = Math.floor(Math.max(0, ...state.speakers.map((speaker, index) =>
+    speaker.removed ? 0
+      : Number.isInteger(speaker.hotkey_slot) ? speaker.hotkey_slot : index)) / 9);
+  $("bank-prev").disabled = bank === 0;
+  $("bank-next").disabled = bank > lastBank;
   const learning = state.profile_learning;
   state.speakers.forEach((speaker, index) => {
     if (speaker.removed) return;
@@ -1802,12 +2186,13 @@ function renderPlayers() {
     if (speaker.profile_state === "untrained" || speaker.profile_state === "learning") cls += ` ${speaker.profile_state}`;
     if (index === state.active_speaker) {
       cls += " active";
+      chip.setAttribute("aria-current", "true");
     }
     chip.className = cls;
+    chip.dataset.focus = `chip-${index}`;
     const bankKey = hotkeySlot - firstSlot + 1;
     const slot = `P${bankKey}`;
-    const readySeconds = Number((state.library && state.library.ready_seconds) || 5.0);
-    let progress = speaker.profile_state === "ready" ? "READY" : `${Number(speaker.enrollment_seconds || 0).toFixed(1)}/${readySeconds.toFixed(1)}s`;
+    let progress = profileText(speaker);
     const isLearning = learning && learning.speaker_index === index;
     if (isLearning) {
       if (learning.phase === "collecting") {
@@ -1820,7 +2205,7 @@ function renderPlayers() {
     }
     chip.title = `${speaker.name} — hotkey ${bankKey}; saved slot ${hotkeySlot + 1}; ${progress}`;
     chip.innerHTML = `<span class="slot">${slot}</span><span class="label">${escapeHtml(speaker.name.toUpperCase())}</span><span class="progress">${progress}</span><span class="dot"></span>`;
-    chip.onclick = () => post("/api/switch", { index });
+    chip.onclick = () => post("/api/switch", { index }).then(showError);
 
     const row = document.createElement("div");
     row.className = "chip-row";
@@ -1829,22 +2214,28 @@ function renderPlayers() {
       const skip = document.createElement("button");
       skip.type = "button";
       skip.className = "mini";
+      skip.dataset.focus = `skip-${index}`;
       skip.textContent = "SKIP";
       skip.title = "Cancel the in-progress voice sample";
-      skip.onclick = () => post("/api/profile_learning/cancel", {});
+      skip.onclick = () => post("/api/profile_learning/cancel", {}).then(showError);
       row.appendChild(skip);
     }
     const rename = document.createElement("button");
     rename.type = "button";
     rename.className = "mini";
     rename.textContent = "EDIT";
+    rename.dataset.focus = `edit-${index}`;
     rename.title = `Name ${speaker.name}`;
     rename.setAttribute("aria-label", rename.title);
     rename.onclick = () => {
       editingSpeaker = index;
       speakerDraft = speaker.name;
-      speakerCaret = null;
       renderPlayers();
+      const input = document.querySelector('[data-focus="speaker-name"]');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
     };
     row.appendChild(rename);
     if (speaker.profile_state !== "untrained") {
@@ -1852,6 +2243,7 @@ function renderPlayers() {
       resetVoice.type = "button";
       resetVoice.className = "mini";
       resetVoice.textContent = "RESET";
+      resetVoice.dataset.focus = `reset-${index}`;
       resetVoice.title =
         `Clear ${speaker.name}'s voice profile. Press their hotkey afterwards to retrain.`;
       resetVoice.setAttribute("aria-label", resetVoice.title);
@@ -1860,7 +2252,7 @@ function renderPlayers() {
           `Clear ${speaker.name}'s voice profile? They go back to untrained, ` +
           "and you retrain by pressing their hotkey."
         )) return;
-        post("/api/roster/reset_profile", { index }).then(applyOrShowError);
+        post("/api/roster/reset_profile", { index }).then(refreshOrShowError);
       };
       row.appendChild(resetVoice);
     }
@@ -1869,14 +2261,23 @@ function renderPlayers() {
       remove.type = "button";
       remove.className = "mini danger";
       remove.textContent = "×";
+      remove.dataset.focus = `remove-${index}`;
       remove.title = `Remove ${speaker.name} (hasn't spoken yet)`;
       remove.setAttribute("aria-label", remove.title);
-      remove.onclick = () => post("/api/roster/remove", { index }).then(applyOrShowError);
+      remove.onclick = () => post("/api/roster/remove", { index }).then(refreshOrShowError);
       row.appendChild(remove);
     }
     players.appendChild(row);
   });
   addGhost(players);
+  showActiveChip(players);
+}
+
+let chipInView = null;
+function showActiveChip(players) {
+  const chip = players.querySelector(".chip.active");
+  if (chip && chipInView !== state.active_speaker) chip.scrollIntoView({ block: "nearest" });
+  chipInView = chip ? state.active_speaker : null;
 }
 
 function speakerEditor(index, speaker) {
@@ -1885,21 +2286,23 @@ function speakerEditor(index, speaker) {
   const input = document.createElement("input");
   input.type = "text";
   input.value = speakerDraft;
+  input.dataset.focus = "speaker-name";
   input.setAttribute("list", "live-person-options");
   input.setAttribute("aria-label", `Name for ${speaker.name}`);
   input.oninput = () => {
     speakerDraft = input.value;
-    speakerCaret = input.selectionStart;
   };
 
   const save = document.createElement("button");
   save.type = "button";
   save.className = "mini primary";
   save.textContent = "OK";
+  save.dataset.focus = "speaker-ok";
   const cancel = document.createElement("button");
   cancel.type = "button";
   cancel.className = "mini";
   cancel.textContent = "CANCEL";
+  cancel.dataset.focus = "speaker-cancel";
 
   const commit = () => {
     const name = speakerDraft.trim();
@@ -1911,7 +2314,7 @@ function speakerEditor(index, speaker) {
       index,
       name,
       speaker_id: match ? match.id : null,
-    }).then(applyOrShowError);
+    }).then(refreshOrShowError);
   };
   const close = () => {
     editingSpeaker = null;
@@ -1926,11 +2329,6 @@ function speakerEditor(index, speaker) {
   };
 
   wrap.append(input, save, cancel);
-  setTimeout(() => {
-    input.focus();
-    const caret = speakerCaret === null ? input.value.length : speakerCaret;
-    input.setSelectionRange(caret, caret);
-  }, 0);
   return wrap;
 }
 
@@ -1940,12 +2338,27 @@ function addGhost(players) {
   chip.className = "chip ghost";
   chip.title = "Someone new is talking right now? Switch to them and learn their voice. To name a line that already scrolled past, click the line instead.";
   chip.innerHTML = `<span class="slot">P?</span> + GUEST`;
-  chip.onclick = () => post("/api/add_guest", {});
+  chip.id = "add-guest";
+  chip.dataset.focus = "add-guest";
+  chip.disabled = inFlight.has("add-guest");
+  chip.onclick = () => whileBusy(chip, () => post("/api/add_guest", {}).then(showError));
   players.appendChild(chip);
 }
 
+let backfillKey = null;
+
 function renderBackfill(guests) {
   const fields = $("guest-fields");
+  if (!guests) {
+    backfillKey = null;
+    fields.innerHTML = "";
+    return;
+  }
+  const key = JSON.stringify([guests, librarySpeakers().map((s) => [s.id, s.name])]);
+  if (key === backfillKey) return;
+  backfillKey = key;
+  const typed = Array.from(fields.querySelectorAll("[data-guest], [data-guest-speaker]"))
+    .map((el) => [el.dataset.guest, el.dataset.guestSpeaker, el.value]);
   fields.innerHTML = "";
   guests.forEach((guest) => {
     const wrap = document.createElement("div");
@@ -1957,23 +2370,33 @@ function renderBackfill(guests) {
       <input type="text" data-guest="${safe}" placeholder="New speaker name (optional)">`;
     fields.appendChild(wrap);
   });
+  fields.querySelectorAll("[data-guest], [data-guest-speaker]").forEach((el) => {
+    const before = typed.find(([guest, speaker]) =>
+      guest === el.dataset.guest && speaker === el.dataset.guestSpeaker);
+    if (before && before[2]) el.value = before[2];
+  });
 }
 
 function setRecording(recording) {
   state.recording = recording;
   $("empty-title").textContent = recording ? "LISTENING" : "INSERT MEETING";
   $("empty-sub").innerHTML = recording ? "&#9210; SPEAK AND LINES APPEAR" : "&#9654; PRESS START";
+  linesEditable = recording;
+  $("screen").classList.toggle("readonly", !recording);
+  $("screen").querySelectorAll(".line").forEach((el) => {
+    el.tabIndex = recording ? 0 : -1;
+    if (!recording && el.title === LINE_CLICK_HINT) el.title = "";
+  });
   let cursor = $("live-cursor");
   if (recording) {
     if (!cursor) {
+      highestLineId = -1;
       cursor = document.createElement("span");
       cursor.id = "live-cursor";
       cursor.className = "cursor";
       $("screen").insertBefore(cursor, $("screen").firstChild);
     }
-    if (!tick) tick = setInterval(() => {
-      if (sessionEpoch !== null) $("counter").textContent = fmt((Date.now() - sessionEpoch) / 1000);
-    }, 500);
+    startTimer();
   } else {
     if (cursor) cursor.remove();
     clearInterval(tick);
@@ -2018,14 +2441,42 @@ function healthWarning(health) {
 }
 
 function renderHealth() {
-  const warning = state.recording ? healthWarning(state) : "";
+  if (errorReset) return;
+  const warning = state.recording
+    ? healthWarning(state) || (state.warning || "").toUpperCase()
+    : "";
   const line = $("statusline");
   if (warning) line.textContent = warning;
   else if (healthShown && line.textContent === healthShown) line.textContent = "";
   healthShown = warning;
 }
 
+function startTimer() {
+  if (tick || !connected || !state.recording) return;
+  tick = setInterval(() => {
+    if (sessionEpoch !== null) $("counter").textContent = fmt((Date.now() - sessionEpoch) / 1000);
+  }, 500);
+}
+
+function setConnected(value) {
+  connected = value;
+  if (!$("offline")) return;
+  $("offline").hidden = value;
+  $("rec-label").textContent = value ? "REC" : "NOT CONNECTED";
+  document.body.classList.toggle("offline", !value);
+  if (value) {
+    startTimer();
+  } else {
+    clearInterval(tick);
+    tick = null;
+  }
+}
+
 function applyState(s) {
+  if (s.error) {
+    showError(s);
+    return;
+  }
   const previousEnrollment = state.enrollment;
   const previousProfileLearning = state.profile_learning;
   state = Object.assign(state, s);
@@ -2038,8 +2489,9 @@ function applyState(s) {
   const backend = (state.backend || "cpu").replace("faster_whisper", "CPU").replace("openvino", "NPU/OV").toUpperCase();
   $("backend-badge").textContent = state.model_status === "loading" ? `${backend} …` : backend;
   const modelReady = state.model_status === "ready";
-  $("start-btn").disabled = !modelReady;
-  $("start-btn").innerHTML = modelReady ? "&#9654; START MEETING" : "LOADING MODEL…";
+  $("start-btn").disabled = !modelReady || inFlight.has("start-btn");
+  $("start-btn").innerHTML = modelReady ? "&#9654; START MEETING"
+    : state.model_status === "error" ? "MODEL FAILED" : "LOADING MODEL…";
   const cleanupReady = state.cleanup_status === "ready";
   $("cleanup").disabled = !cleanupReady;
   const cleanupHint = $("cleanup-hint");
@@ -2063,25 +2515,21 @@ function applyState(s) {
   showSaveFailure(!!s.save_failed);
 
   if (s.recording) sessionEpoch = Date.now() - (s.elapsed || 0) * 1000;
-  const screen = $("screen");
-  const previousScrollTop = screen.scrollTop;
-  const previousScrollHeight = screen.scrollHeight;
-  const wasAtTop = previousScrollTop < 12;
-  screen.querySelectorAll(".line").forEach((el) => el.remove());
-  $("empty").style.display = "";
+  $("open-file-btn").hidden = !state.last_saved;
+  $("open-folder-btn").hidden = !state.last_saved;
   setRecording(!!s.recording);
-  (s.lines || []).forEach((line) => addLine(line, false));
-  if (wasAtTop) screen.scrollTop = 0;
-  else screen.scrollTop = previousScrollTop + Math.max(0, screen.scrollHeight - previousScrollHeight);
-  if (s.recording) anchorLinePicker();
-  else closeLinePicker();
+  syncLines(s.lines || []);
+  if (!s.recording) {
+    closeLinePicker();
+    clearError();
+  }
 
+  renderBackfill(pending ? s.pending_backfill : null);
   if (saving) {
     $("statusline").textContent = "SAVING… KEEP OAT-NOTES OPEN";
   } else if (s.recording) {
-    $("statusline").textContent = (s.warning || "").toUpperCase();
+    if (!errorReset) $("statusline").textContent = "";
   } else if (pending) {
-    renderBackfill(s.pending_backfill);
     $("statusline").textContent = s.save_failed
       ? String(s.save_error || "TRANSCRIPT NOT SAVED").toUpperCase()
       : "NAME YOUR GUESTS, THEN SAVE";
@@ -2101,7 +2549,14 @@ function applyState(s) {
     $("statusline").textContent = Number.isFinite(elapsed) ? `MODEL READY IN ${elapsed.toFixed(1)}S` : "MODEL READY";
   }
   if (s.recording) renderPlayers();
-  renderSettings();
+  const settingsKey = JSON.stringify([state.settings, state.library, state.recording, state.saving,
+    state.model_status, state.model_error, state.speaker_model_status, state.enrollment]);
+  if (settingsKey !== renderedSettings) {
+    renderedSettings = settingsKey;
+    renderSettings();
+  } else {
+    renderDictationStatus();
+  }
   renderInfo();
   renderNotes();
   renderHealth();
@@ -2115,15 +2570,12 @@ $("setup").onsubmit = (event) => {
     hotkey_slot: index,
   }));
   $("statusline").textContent = "";
-  post("/api/start", {
+  whileBusy($("start-btn"), () => post("/api/start", {
     name: $("mname").value.trim(),
     speakers,
     loopback: $("loopback").checked,
     cleanup: $("cleanup").checked && !$("cleanup").disabled,
-  }).then((result) => {
-    if (showError(result)) return;
-    applyState(result);
-  });
+  }).then(refreshOrShowError));
 };
 
 $("stop-btn").onclick = () => {
@@ -2144,12 +2596,13 @@ $("finalize-btn").onclick = () => {
     if (select && select.value) guestProfiles[input.dataset.guest] = { speaker_id: select.value };
     else if (name) guestProfiles[input.dataset.guest] = { name };
   });
-  post("/api/finalize", { guest_profiles: guestProfiles }).then(applySaved);
+  whileBusy($("finalize-btn"), () =>
+    post("/api/finalize", { guest_profiles: guestProfiles }).then(applySaved));
 };
 
 $("give-up-btn").onclick = () => {
   if (!window.confirm("Give up on saving this meeting? Only what reached its crash-safety file is recovered, the next time oat-notes starts. Typed names are lost.")) return;
-  post("/api/give_up_save").then(applyOrShowError);
+  post("/api/give_up_save").then(refreshOrShowError);
 };
 
 function attachTabComplete(input, getNames) {
@@ -2282,8 +2735,8 @@ function commitChoice(choice) {
   };
   if (choice.type === "speaker") { finish(choice.speaker); return; }
   post("/api/library/speakers/create", { name: choice.name }).then((result) => {
-    if (!applyLibraryResult(result, "SPEAKER CREATED")) return;
-    finish(matchingSpeaker(choice.name));
+    if (showError(result)) return;
+    refreshState().then(() => finish(matchingSpeaker(choice.name)));
   });
 }
 
@@ -2324,47 +2777,76 @@ $("library-search").oninput = renderLibrarySettings;
 $("library-create").onclick = () => {
   const name = $("library-new-name").value.trim();
   if (!name) return;
-  post("/api/library/speakers/create", { name }).then((result) => {
-    if (applyLibraryResult(result, "SPEAKER CREATED")) $("library-new-name").value = "";
-  });
+  whileBusy($("library-create"), () => post("/api/library/speakers/create", { name }).then((result) => {
+    return applyLibraryResult(result, "SPEAKER CREATED").then((created) => {
+      if (created) $("library-new-name").value = "";
+    });
+  }));
 };
 
 $("group-create").onclick = () => {
   const name = $("group-new-name").value.trim();
   if (!name) return;
-  post("/api/library/groups/create", { name, members: [] }).then((result) => {
-    if (applyLibraryResult(result, "GROUP CREATED")) $("group-new-name").value = "";
-  });
+  whileBusy($("group-create"), () => post("/api/library/groups/create", { name, members: [] }).then((result) => {
+    return applyLibraryResult(result, "GROUP CREATED", "group-message").then((created) => {
+      if (created) $("group-new-name").value = "";
+    });
+  }));
 };
 
-$("bank-prev").onclick = () => post("/api/hotkey_bank", { direction: -1 }).then(applyState);
-$("bank-next").onclick = () => post("/api/hotkey_bank", { direction: 1 }).then(applyState);
+$("bank-prev").onclick = () => post("/api/hotkey_bank", { direction: -1 }).then(refreshOrShowError);
+$("bank-next").onclick = () => post("/api/hotkey_bank", { direction: 1 }).then(refreshOrShowError);
 
 $("live-add-btn").onclick = () => {
   const query = $("live-person-search").value.trim();
   if (!query) return;
   const speaker = matchingSpeaker(query);
   const payload = speaker ? { speaker_id: speaker.id } : { name: query };
-  post("/api/roster/add", payload).then((result) => {
+  whileBusy($("live-add-btn"), () => post("/api/roster/add", payload).then((result) => {
     if (showError(result)) return;
-    applyState(result);
     $("live-person-search").value = "";
-  });
+    return refreshState();
+  }));
 };
 
-$("notes-tab").onclick = () => {
+function pressOnEnter(inputId, buttonId) {
+  $(inputId).addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    $(buttonId).click();
+  });
+}
+pressOnEnter("live-person-search", "live-add-btn");
+pressOnEnter("library-new-name", "library-create");
+pressOnEnter("group-new-name", "group-create");
+
+function setNotesOpen(open) {
   const drawer = $("notes-drawer");
-  const open = !drawer.classList.contains("open");
   drawer.classList.toggle("open", open);
   document.body.classList.toggle("notes-open", open);
   drawer.setAttribute("aria-hidden", String(!open));
   $("notes-tab").setAttribute("aria-expanded", String(open));
   if (open) $("notes-input").focus();
-};
+  else $("notes-tab").focus();
+}
+
+$("notes-tab").onclick = () => setNotesOpen(!$("notes-drawer").classList.contains("open"));
+$("notes-close").onclick = () => setNotesOpen(false);
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  if ($("notes-drawer").classList.contains("open")) setNotesOpen(false);
+});
+
+function applyNote(note) {
+  const notes = state.notes || (state.notes = []);
+  if (!notes.some((item) => item.id === note.id)) notes.push(note);
+  renderNotes();
+}
 
 function addNoteEntry(note) {
   const div = document.createElement("div");
   div.className = "notes-entry";
+  div.dataset.note = `${note.time} ${note.text}`;
   div.innerHTML = `<span class="t">[${note.time}]</span>${escapeHtml(note.text)}`;
   const list = $("notes-list");
   list.appendChild(div);
@@ -2373,10 +2855,14 @@ function addNoteEntry(note) {
 
 function renderNotes() {
   const list = $("notes-list");
-  list.innerHTML = "";
-  (state.notes || []).forEach(addNoteEntry);
+  const notes = state.notes || [];
+  const shown = Array.from(list.children);
+  const stale = shown.length > notes.length
+    || shown.some((el, i) => el.dataset.note !== `${notes[i].time} ${notes[i].text}`);
+  if (stale) list.innerHTML = "";
+  notes.slice(stale ? 0 : shown.length).forEach(addNoteEntry);
   $("notes-input").disabled = !state.recording;
-  $("notes-submit").disabled = !state.recording;
+  $("notes-submit").disabled = !state.recording || inFlight.has("notes-submit");
   $("notes-hint").style.display = state.recording ? "none" : "block";
 }
 
@@ -2391,42 +2877,73 @@ $("notes-form").onsubmit = (event) => {
   const input = $("notes-input");
   const text = input.value.trim();
   if (!text) return;
-  post("/api/notes/add", { text }).then((result) => {
+  whileBusy($("notes-submit"), () => post("/api/notes/add", { text }).then((result) => {
     if (showError(result, $("notes-hint"))) {
       $("notes-hint").style.display = "block";
       return;
     }
     input.value = "";
-  });
+  }));
 };
 
 SECTIONS.forEach((section) => {
   $(section.nav).onclick = () => openSection(section.name);
 });
 
+$("new-lines").onclick = () => {
+  $("screen").scrollTop = 0;
+  showUnseen(0);
+};
+
+$("screen").addEventListener("scroll", () => {
+  if (unseenLines && $("screen").scrollTop < 12) showUnseen(0);
+});
+
+$("find").oninput = () => findInTranscript($("find").value);
+$("find").onkeydown = (event) => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  $("find").value = "";
+  findInTranscript("");
+};
+
+let toolMessageReset = null;
+
+function toolRequest(button, path, done) {
+  clearTimeout(toolMessageReset);
+  $("tool-message").textContent = "";
+  return whileBusy(button, () => post(path).then((result) => {
+    $("tool-message").textContent = result.error ? result.error.toUpperCase() : done(result);
+    toolMessageReset = setTimeout(() => { $("tool-message").textContent = ""; }, 4000);
+  }));
+}
+
+$("copy-btn").onclick = () => toolRequest($("copy-btn"), "/api/transcript/copy",
+  (result) => `COPIED ${result.copied} LINE${result.copied === 1 ? "" : "S"}`);
+$("open-file-btn").onclick = () => toolRequest($("open-file-btn"), "/api/transcript/open", () => "");
+$("open-folder-btn").onclick = () => toolRequest($("open-folder-btn"), "/api/transcript/folder", () => "");
+
 $("history-clear").onclick = () => {
   post("/api/dictation/history/clear").then((result) => {
+    if (showSettingsError(result, $("history-message"))) return;
     applyHistory(result);
     $("history-message").textContent = "HISTORY CLEARED";
     $("history-message").className = "settings-message pixel";
   });
 };
 
-$("dictation-form").querySelectorAll("input, select").forEach((input) => {
+$("dictation-form").querySelectorAll('input[type="checkbox"]').forEach((input) => {
   input.addEventListener("change", () => { dictationDirty = true; });
 });
 
-$("vocabulary-add").onclick = () => {
-  const heard = $("vocabulary-heard").value.trim();
-  const written = $("vocabulary-written").value.trim();
-  if (!heard) return;
-  vocabulary.push([heard, written]);
-  $("vocabulary-heard").value = "";
-  $("vocabulary-written").value = "";
-  $("vocabulary-heard").focus();
-  dictationDirty = true;
-  renderVocabulary();
-};
+$("vocabulary-add").onclick = addVocabularyPair;
+["vocabulary-heard", "vocabulary-written"].forEach((id) => {
+  $(id).onkeydown = (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    addVocabularyPair();
+  };
+});
 
 $("dictation-enabled").onchange = (event) => {
   const enabled = event.target.checked;
@@ -2437,16 +2954,17 @@ $("dictation-enabled").onchange = (event) => {
       applyDictationEnabled(!enabled);
       return;
     }
-    applyState(result);
-    message.textContent = enabled ? "DICTATION ON" : "DICTATION OFF";
-    message.className = "settings-message pixel saved";
+    refreshState().then(() => {
+      message.textContent = enabled ? "DICTATION ON" : "DICTATION OFF";
+      message.className = "settings-message pixel saved";
+    });
   });
 };
 
 $("dictation-form").onsubmit = (event) => {
   event.preventDefault();
   const message = $("dictation-message");
-  post("/api/settings", {
+  whileBusy($("dictation-save"), () => post("/api/settings", {
     dictation_email_detection: $("dictation-email-detection").checked,
     dictation_restore_clipboard: $("dictation-restore-clipboard").checked,
     dictation_spoken_punctuation: $("dictation-spoken-punctuation").checked,
@@ -2455,10 +2973,11 @@ $("dictation-form").onsubmit = (event) => {
   }).then((result) => {
     if (showSettingsError(result, message)) return;
     dictationDirty = false;
-    applyState(result);
-    message.textContent = `SAVED — ${result.settings.dictation_label}`.toUpperCase();
-    message.className = "settings-message pixel saved";
-  });
+    return refreshState().then(() => {
+      message.textContent = `SAVED — ${result.settings.dictation_label}`.toUpperCase();
+      message.className = "settings-message pixel saved";
+    });
+  }));
 };
 
 $("quit-btn").onclick = () => {
@@ -2477,29 +2996,46 @@ $("recovery-dismiss").onclick = () => {
   $("recovery").hidden = true;
 };
 
+const SILENCE_LIMIT_MS = 12000;
+let silence = null;
+
+function awaitKeepalive() {
+  clearTimeout(silence);
+  silence = setTimeout(() => setConnected(false), SILENCE_LIMIT_MS);
+}
+
 const events = new EventSource("/api/events");
+awaitKeepalive();
+events.onopen = () => {
+  awaitKeepalive();
+  setConnected(true);
+  refreshState();
+};
+events.onerror = () => {
+  clearTimeout(silence);
+  setConnected(false);
+};
 events.onmessage = (message) => {
+  awaitKeepalive();
+  if (!connected) {
+    setConnected(true);
+    refreshState();
+  }
   const event = JSON.parse(message.data);
-  if (event.type === "line") {
-    addLine(event);
-    if (Object.prototype.hasOwnProperty.call(event, "active_speaker")) {
+  if (refreshing && REPLAYED_EVENTS.has(event.type)) inTransit.push(event);
+  if (event.type === "line") announce(event);
+  applyEvent(event);
+};
+
+function applyEvent(event) {
+  if (LINE_EVENTS.has(event.type)) {
+    applyLineEvent(event);
+    if (event.type === "line" && Object.prototype.hasOwnProperty.call(event, "active_speaker")) {
       state.active_speaker = event.active_speaker;
+      const speaker = state.speakers[event.speaker_index];
+      if (speaker) speaker.spoken = true;
       renderPlayers();
     }
-  }
-  else if (event.type === "line_update") {
-    const div = $("screen").querySelector(`.line[data-line-id="${event.id}"]`);
-    if (div) {
-      div.innerHTML = lineHtml(event);
-      if (event.original) div.title = event.original;
-      div.classList.remove("cleaned");
-      void div.offsetWidth; // restart the flash animation
-      div.classList.add("cleaned");
-    }
-  }
-  else if (event.type === "line_drop") {
-    const div = $("screen").querySelector(`.line[data-line-id="${event.id}"]`);
-    if (div) div.remove();
   }
   else if (event.type === "speaker") {
     if (event.channel) state.actives[event.channel] = event.index;
@@ -2510,6 +3046,7 @@ events.onmessage = (message) => {
     state.active_speaker = Object.prototype.hasOwnProperty.call(event, "active_index")
       ? event.active_index
       : event.index;
+    if (event.speaker) mergeSpeaker(event.speaker);
     renderPlayers();
   } else if (event.type === "hotkey_bank") {
     state.hotkey_bank = event.bank;
@@ -2541,7 +3078,7 @@ events.onmessage = (message) => {
     state.dropped_seconds = event.dropped_seconds;
     renderHealth();
   } else if (event.type === "note") {
-    addNoteEntry(event);
+    applyNote(event);
   } else if (event.type === "dictation") {
     state.dictation = Object.assign({}, state.dictation, {
       phase: event.phase,
@@ -2550,7 +3087,7 @@ events.onmessage = (message) => {
     renderDictationStatus();
     renderInfo();
     if (event.phase === "inserted") refreshHistory();
-  } else if (event.type === "status") {
+  } else if (event.type === "status" || event.type === "resync") {
     refreshState();
   } else if (event.type === "enrollment") {
     state.enrollment = event;
@@ -2559,10 +3096,10 @@ events.onmessage = (message) => {
       fetch("/api/library").then((r) => r.json()).then((library) => {
         state.library = library;
         renderLibrarySettings();
-      });
+      }, () => {});
     }
   }
-};
+}
 
 refreshState();
 </script>

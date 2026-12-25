@@ -247,7 +247,7 @@ def finalize(state: AppState, body: Body) -> dict:
                         new_name = parse_text(selection, "name")
                         if not new_name:
                             continue
-                        profile = state.speaker_store.create_speaker(new_name)
+                        profile = state.speaker_store.find_by_name(new_name) or state.speaker_store.create_speaker(new_name)
                     session.persist_guest(str(guest_name), profile.speaker_id)
                     renames[str(guest_name)] = profile.name
             except (KeyError, ValueError) as error:
@@ -277,8 +277,9 @@ def give_up_save(state: AppState, body: Body) -> dict:
 def add_guest(state: AppState, body: Body) -> dict:
     with state.lock:
         session = state.require_session()
-        session.add_guest()
+        index = session.add_guest()
         state.sync_roster(session)
+        session.show_bank_of(index)
     state.publish_status()
     return state.status()
 
@@ -290,8 +291,9 @@ def add_roster_speaker(state: AppState, body: Body) -> dict:
         name = _library_name(state.speaker_store, speaker_id) or parse_text(body, "name")
         if not name:
             raise bad_request("a name is required")
-        session.add_speaker(name, speaker_id)
+        index = session.add_speaker(name, speaker_id)
         state.sync_roster(session)
+        session.show_bank_of(index)
     state.publish_status()
     return state.status()
 
@@ -349,6 +351,8 @@ def assign_line(state: AppState, body: Body) -> dict:
                 raise conflict(error)
         name = "Unknown" if index is None else session.roster[index].name
         SessionBridge(state).relabel(line_id, name, index, "manual", None)
+    if "name" not in body:
+        state.publish_status()
     return state.status()
 
 

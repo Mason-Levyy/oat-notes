@@ -940,3 +940,15 @@ def test_a_line_the_vocabulary_empties_is_not_written(said):
 
     assert heard == []
     assert session.log.add(TranscriptSegment("next", Channel.MIC, 1.0, 2.0)) == 0
+
+
+@pytest.mark.parametrize("slot, pages", [(4, []), (9, [1])])
+def test_showing_a_members_bank_pages_only_when_they_are_off_it(slot, pages):
+    session = bare_session()
+    session.roster = [Speaker("Zed", hotkey_slot=slot)]
+    seen = []
+    session._events.on_hotkey_bank = seen.append
+
+    session.show_bank_of(0)
+
+    assert seen == pages

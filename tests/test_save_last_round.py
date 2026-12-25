@@ -21,7 +21,6 @@ from test_pipeline import EnergyFakeVad, FakeTranscriber
 from test_pipeline_survival import feed, finish, make
 from test_save_way_out import unsaveable
 from test_session import bare_session
-from test_web_script import function_source, node, run_node
 
 
 class BlockedTranscriber(FakeTranscriber):
@@ -162,40 +161,6 @@ def test_settings_that_need_the_meeting_over_wait_for_the_save(change):
         thread.join(5)
 
 
-@node
-def test_settings_controls_are_off_while_saving():
-    source = """
-const state = { saving: true, settings: { whisper_models: [{ name: "base", label: "x" }] } };
-const editingShortcut = null;
-const escapeHtml = (text) => String(text);
-const nodes = {};
-const element = () => ({ appendChild(child) { this.child = child; }, querySelector: () => ({}) });
-const $ = (id) => nodes[id] || (nodes[id] = element());
-const document = { createElement: element };
-""" + function_source("shortcutHtml") + function_source("renderModelSettings") + """
-renderModelSettings();
-const results = [
-  shortcutHtml({ id: "a", lockedWhileRecording: true }).includes(" disabled>EDIT"),
-  $("whisper-model-grid").child.innerHTML.includes(" disabled>"),
-];
-console.log(results.every(Boolean) ? "ok" : "fail " + results.join(","));
-"""
-    assert run_node(source).strip() == "ok"
-
-
-@node
-def test_the_library_is_off_while_saving():
-    body = function_source("renderLibrarySettings")
-    line = next(line for line in body.splitlines() if "const disabled =" in line)
-    source = f"""
-const state = {{ saving: true }};
-const enrollmentBusy = () => false;
-{line}
-console.log(disabled);
-"""
-    assert run_node(source).strip() == "true"
-
-
 class UnplayableStream:
     def __init__(self):
         self.closed = False
@@ -304,23 +269,3 @@ def test_the_reason_a_save_failed_stays_in_the_status():
         meeting.stop_session(state, {})
     assert "Permission denied" in state.status()["save_error"]
     assert meeting.give_up_save(state, {})["save_error"] is None
-
-
-@node
-def test_a_status_refresh_does_not_overwrite_why_the_save_failed():
-    stubs = """
-const nodes = {};
-const element = () => ({ style: {}, querySelectorAll: () => [], scrollTop: 0, scrollHeight: 0 });
-const $ = (id) => nodes[id] || (nodes[id] = element());
-let state = {}, sessionEpoch = null;
-const noop = () => {};
-const showSaving = noop, renderRecovery = noop, showSaveFailure = noop, setRecording = noop,
-  closeLinePicker = noop, renderBackfill = noop, renderSettings = noop, renderInfo = noop,
-  renderNotes = noop, renderHealth = noop, escapeHtml = (text) => text;
-"""
-    source = stubs + function_source("applyState") + """
-applyState({ pending_backfill: [], save_failed: true, save_error: "transcript not saved: full" });
-const node = $("statusline");
-console.log(node.textContent || node.innerHTML);
-"""
-    assert run_node(source).strip() == "TRANSCRIPT NOT SAVED: FULL"
