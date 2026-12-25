@@ -1,6 +1,9 @@
+import os
 import threading
 from datetime import datetime
 from pathlib import Path
+
+import pytest
 
 from oat_notes.output import (
     JOURNAL_SUFFIX,
@@ -18,6 +21,10 @@ def segment(text, start, channel=Channel.MIC, speaker=None):
     return TranscriptSegment(
         text=text, channel=channel, start=start, end=start + 2.0, speaker=speaker
     )
+
+
+def _refuse(*_args, **_kwargs):
+    raise OSError(28, "No space left on device")
 
 
 def test_format_timestamp():
@@ -180,18 +187,64 @@ def test_each_line_and_the_transcript_are_forced_to_disk(tmp_path, monkeypatch):
     synced = []
 
     def record(descriptor):
-        synced.append(path.read_text(encoding="utf-8") if path.exists() else None)
+        open_file = os.fstat(descriptor)
+        [name] = [
+            file.name
+            for file in tmp_path.iterdir()
+            if os.path.samestat(file.stat(), open_file)
+        ]
+        synced.append((name, path.exists(), (tmp_path / name).read_text(encoding="utf-8")))
 
     monkeypatch.setattr("oat_notes.output.os.fsync", record)
     log = MeetingLog(label_channels=False, journal=TranscriptJournal(path))
     log.add(segment("first", 1.0))
     log.add_note(2.0, "second")
     log.save(tmp_path, datetime(2026, 7, 9, 14, 30))
+    first = "[00:00:01] first\n"
+    both = first + "[00:00:02] NOTE: second\n"
     assert synced == [
-        "[00:00:01] first\n",
-        "[00:00:01] first\n[00:00:02] NOTE: second\n",
-        "[00:00:01] first\n[00:00:02] NOTE: second\n",
+        (path.name, True, first),
+        (path.name, True, both),
+        ("meeting_2026-07-09_1430.txt.tmp", True, both),
     ]
+
+
+def test_a_drive_that_refuses_the_journal_does_not_end_the_meeting(tmp_path, monkeypatch):
+    started_at = datetime(2026, 7, 9, 14, 30)
+    path = journal_path_for(tmp_path, started_at, "meeting")
+    log = MeetingLog(label_channels=False, journal=TranscriptJournal(path))
+    monkeypatch.setattr("oat_notes.output.os.fsync", _refuse)
+    log.add(segment("first", 1.0))
+    log.add_note(2.0, "second")
+    monkeypatch.undo()
+
+    saved = log.save(tmp_path, started_at)
+    assert saved.read_text(encoding="utf-8") == "[00:00:01] first\n[00:00:02] NOTE: second\n"
+
+
+def test_a_failed_save_keeps_the_journal_and_can_be_tried_again(tmp_path, monkeypatch):
+    started_at = datetime(2026, 7, 9, 14, 30)
+    path = journal_path_for(tmp_path, started_at, "meeting")
+    log = MeetingLog(label_channels=False, journal=TranscriptJournal(path))
+    log.add(segment("hello", 1.0))
+    monkeypatch.setattr("oat_notes.output.os.fsync", _refuse)
+    with pytest.raises(OSError):
+        log.save(tmp_path, started_at)
+    assert path.read_text(encoding="utf-8") == "[00:00:01] hello\n"
+    assert not (tmp_path / "meeting_2026-07-09_1430.txt").exists()
+    monkeypatch.undo()
+
+    assert log.save(tmp_path, started_at).read_text(encoding="utf-8") == "[00:00:01] hello\n"
+    assert [file.name for file in tmp_path.iterdir()] == ["meeting_2026-07-09_1430.txt"]
+
+
+def test_a_journal_that_cannot_be_deleted_does_not_fail_the_save(tmp_path, monkeypatch):
+    started_at = datetime(2026, 7, 9, 14, 30)
+    path = journal_path_for(tmp_path, started_at, "meeting")
+    log = MeetingLog(label_channels=False, journal=TranscriptJournal(path))
+    log.add(segment("hello", 1.0))
+    monkeypatch.setattr(Path, "unlink", _refuse)
+    assert log.save(tmp_path, started_at).exists()
 
 
 def test_save_removes_the_journal(tmp_path):

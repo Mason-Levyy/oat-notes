@@ -473,19 +473,22 @@ class Session:
         self.log.discard_journal()
 
     def save(self, renames: dict[str, str] | None = None) -> Path | None:
-        """Apply guest-name backfills and write the transcript file."""
+        """Apply guest-name backfills and write the transcript file. A save
+        that raises can be tried again."""
         if self._saved or not self._options.save_file or self.log.is_empty:
             return None
         if self._cleanup is not None:
             self.log.apply_cleanup(self._cleanup.results())
+            self._cleanup = None
         if renames:
             self.log.rename(
                 {old: new.strip() for old, new in renames.items() if new.strip()}
             )
-        self._saved = True
-        return self.log.save(
+        path = self.log.save(
             self._options.out_dir, self._started_at, self._options.meeting_name
         )
+        self._saved = True
+        return path
 
     def _handle_segment(
         self,

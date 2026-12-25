@@ -98,6 +98,20 @@ def start_session(state: AppState, body: Body) -> dict:
     return state.status()
 
 
+def _save(state: AppState, session: Session, renames: dict[str, str] | None = None) -> None:
+    """Save the meeting, or keep it waiting so SAVE TRANSCRIPT tries again.
+    Call with the state lock held."""
+    try:
+        saved = session.save(renames)
+    except OSError as error:
+        log.error("saving the transcript failed: %s", error)
+        state.awaiting_backfill = session
+        state.publish_status()
+        raise conflict(f"transcript not saved, try again: {error.strerror or error}") from error
+    state.awaiting_backfill = None
+    state.last_saved = str(saved) if saved else None
+
+
 def stop_session(state: AppState, body: Body) -> dict:
     discard = parse_flag(body, "discard", False)
     with state.lock:
@@ -112,8 +126,7 @@ def stop_session(state: AppState, body: Body) -> dict:
             session.discard()
             state.last_saved = None
         else:
-            saved = session.save()
-            state.last_saved = str(saved) if saved else None
+            _save(state, session)
     state.publish_status()
     return state.status()
 
@@ -142,10 +155,8 @@ def finalize(state: AppState, body: Body) -> dict:
                     renames[str(guest_name)] = profile.name
             except (KeyError, ValueError) as error:
                 raise conflict(str(error).strip("'")) from error
-        state.awaiting_backfill = None
-        saved = session.save(renames)
-        state.last_saved = str(saved) if saved else None
         state.lines.relabel(renames)
+        _save(state, session, renames)
     state.publish_status()
     return state.status()
 
