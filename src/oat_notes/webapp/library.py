@@ -3,15 +3,19 @@ for one of them outside a meeting."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ..log import error_kind
 from ..speaker_store import SpeakerStore
 from .requests import Body, conflict, not_found, parse_id, parse_members, parse_text
 from .state import AppState
 
 if TYPE_CHECKING:
     from ..enrollment import EnrollmentProgress
+
+log = logging.getLogger(__name__)
 
 TERMINAL_PHASES = ("done", "stopped", "error")
 
@@ -33,6 +37,12 @@ def _mutate(state: AppState, operation: Callable[[SpeakerStore], object]) -> dic
     return state.status()
 
 
+def _refuse_while_recording(state: AppState, speaker_id: str) -> None:
+    """Call with the state lock held."""
+    if state.enrollment is not None and state.enrollment.speaker_id == speaker_id:
+        raise conflict("stop the voice recording for this person first")
+
+
 def create_speaker(state: AppState, body: Body) -> dict:
     name = parse_text(body, "name", required_message="a name is required")
     return _mutate(state, lambda store: store.create_speaker(name))
@@ -46,12 +56,20 @@ def update_speaker(state: AppState, body: Body) -> dict:
 
 def delete_speaker(state: AppState, body: Body) -> dict:
     speaker_id = parse_id(body)
-    return _mutate(state, lambda store: store.delete_speaker(speaker_id))
+    def delete(store: SpeakerStore) -> None:
+        _refuse_while_recording(state, speaker_id)
+        store.delete_speaker(speaker_id)
+
+    return _mutate(state, delete)
 
 
 def reset_speaker(state: AppState, body: Body) -> dict:
     speaker_id = parse_id(body)
-    return _mutate(state, lambda store: store.reset_profile(speaker_id))
+    def reset(store: SpeakerStore) -> None:
+        _refuse_while_recording(state, speaker_id)
+        store.reset_profile(speaker_id)
+
+    return _mutate(state, reset)
 
 
 def create_group(state: AppState, body: Body) -> dict:
@@ -105,10 +123,19 @@ def start_voice_recording(state: AppState, body: Body) -> dict:
                     state.enrollment = None
             state.hub.publish(event)
 
-        state.enrollment = VoiceEnrollmentRecorder(
-            state.speaker_store, state.embedding_engine, speaker_id, state.config, on_progress
-        )
-        state.enrollment.start()
+        try:
+            recorder = VoiceEnrollmentRecorder(
+                state.speaker_store,
+                state.embedding_engine,
+                speaker_id,
+                state.config,
+                on_progress,
+            )
+            recorder.start()
+        except Exception as error:
+            log.error("voice recording could not start: %s", error_kind(error))
+            raise conflict("could not open the microphone") from error
+        state.enrollment = recorder
     return {"ok": True, "speaker_id": speaker_id}
 
 

@@ -1,5 +1,6 @@
-"""The turns nobody was named for, kept so a later identification can go
-back and name them. Embeddings only, in memory only, bounded."""
+"""Voices of finished turns, kept so a later identification can name the
+Unknown ones and a hand correction can teach from any of them. Embeddings
+only, in memory only, bounded."""
 
 from __future__ import annotations
 
@@ -21,6 +22,8 @@ class UnknownTurn:
     channel: Channel
     embedding: np.ndarray
     speech_seconds: float
+    sample_id: int | None = None
+    sample_owner: str | None = None
 
 
 def remember(

@@ -33,7 +33,7 @@ SOURCE_THRESHOLD = 0.60
 GLOBAL_THRESHOLD = 0.65
 MATCH_MARGIN = 0.05
 NEAREST_THRESHOLD = 0.45
-NEAREST_MARGIN = 0.02
+NEAREST_MARGIN = 0.05
 
 SampleRejection = Literal[
     "speaker_missing",
@@ -141,8 +141,10 @@ class SpeakerResolver:
         engine: SpeakerEmbeddingEngine | None,
         sample_rate: int,
         tracking_engine: SpeakerEmbeddingEngine | None = None,
+        channels: tuple[Channel, ...] = (Channel.MIC,),
     ) -> None:
         self._roster = roster
+        self._channels = channels
         self._store = store
         self._engine = engine
         self._sample_rate = sample_rate
@@ -154,7 +156,9 @@ class SpeakerResolver:
         self._embed_lock = threading.Lock()
         self._tracking_engine = tracking_engine or engine
         self._tracking_embed_lock = (
-            threading.Lock() if tracking_engine is not None else self._embed_lock
+            self._embed_lock
+            if self._tracking_engine is engine
+            else threading.Lock()
         )
 
     @property
@@ -162,19 +166,43 @@ class SpeakerResolver:
         return self._engine is not None
 
     def _members(self) -> list[int]:
-        return list(range(len(self._roster)))
+        return [index for index, speaker in enumerate(self._roster) if speaker.active]
+
+    def _only_member(self, channel: Channel) -> int | None:
+        """The one person on the roster, when every voice on ``channel`` must
+        be theirs: with system audio also live, that side is someone else."""
+        members = self._members()
+        if len(members) != 1:
+            return None
+        if channel is Channel.LOOPBACK and len(self._channels) > 1:
+            return None
+        return members[0]
+
+    def _saved_ids(self, indices: list[int]) -> list[str]:
+        return [
+            speaker_id
+            for index in indices
+            if (speaker_id := self._roster[index].speaker_id) is not None
+        ]
 
     def wants_embedding(self, chunk: AudioChunk) -> bool:
-        if (
-            self._engine is None
-            or chunk_speech_seconds(chunk) < MIN_ATTRIBUTION_SECONDS
-        ):
+        return chunk_speech_seconds(chunk) >= MIN_ATTRIBUTION_SECONDS and self._usable(chunk)
+
+    def _usable(self, chunk: AudioChunk) -> bool:
+        if self._engine is None:
             return False
         if chunk_quality(chunk) < 1.0 - MAX_CLIPPED_RATIO:
             return False
         if chunk.manual_speaker_index is not None:
             return False
-        return len(self._members()) > 1
+        return bool(self._members()) and self._only_member(chunk.channel) is None
+
+    def wants_tracking(self, chunk: AudioChunk) -> bool:
+        """Live tracking is only worth an inference when someone can match. The
+        rolling buffer has already applied the user's minimum speech setting."""
+        return self._usable(chunk) and bool(
+            self._store.match_vectors(self._saved_ids(self._members()), chunk.channel)
+        )
 
     def embed(self, chunk: AudioChunk) -> np.ndarray:
         if self._engine is None:
@@ -195,8 +223,9 @@ class SpeakerResolver:
         manual = chunk.manual_speaker_index
         if manual is not None and manual in members:
             return self._decision(manual, "manual", 1.0)
-        if len(members) == 1:
-            return self._decision(members[0], "single", 1.0)
+        only = self._only_member(chunk.channel)
+        if only is not None:
+            return self._decision(only, "single", 1.0)
         if embedding is not None:
             match = self._match(embedding, members, chunk.channel)
             if match is not None:
@@ -213,14 +242,9 @@ class SpeakerResolver:
         self, embedding: np.ndarray, members: list[int], channel: Channel
     ) -> AttributionDecision | None:
         """The best-scoring enrolled member: a confident ``auto`` match, or a
-        ``nearest`` guess when nobody clears the bar but one person is
-        clearly closest. None when it is a toss-up or nobody is close."""
-        ids = [
-            speaker_id
-            for index in members
-            if (speaker_id := self._roster[index].speaker_id) is not None
-        ]
-        vectors = self._store.match_vectors(ids, channel)
+        ``nearest`` guess when nobody clears the bar but one of at least two
+        is clearly closest. None when it is a toss-up or nobody is close."""
+        vectors = self._store.match_vectors(self._saved_ids(members), channel)
         scored = ((cosine(embedding, vector.embedding), vector) for vector in vectors)
         scores = sorted(
             ((score, vector) for score, vector in scored if score is not None),
@@ -239,7 +263,7 @@ class SpeakerResolver:
             return None
         if best_score >= threshold and margin >= MATCH_MARGIN:
             return self._decision(index, "auto", best_score)
-        if best_score >= NEAREST_THRESHOLD and margin >= NEAREST_MARGIN:
+        if len(scores) > 1 and best_score >= NEAREST_THRESHOLD and margin >= NEAREST_MARGIN:
             return self._decision(index, "nearest", best_score)
         return None
 
@@ -250,7 +274,10 @@ class SpeakerResolver:
         embedding: np.ndarray,
     ) -> ManualSampleResult:
         """Persist one stability-gated sample, rejecting unsafe updates."""
-        if not 0 <= speaker_index < len(self._roster):
+        if not (
+            0 <= speaker_index < len(self._roster)
+            and self._roster[speaker_index].active
+        ):
             return ManualSampleResult(False, "speaker_missing")
         seconds = chunk_speech_seconds(chunk)
         quality = chunk_quality(chunk)
@@ -280,7 +307,7 @@ class SpeakerResolver:
                 competitor_ids = [
                     item.speaker_id
                     for index, item in enumerate(self._roster)
-                    if index != speaker_index and item.speaker_id
+                    if index != speaker_index and item.speaker_id and item.active
                 ]
                 competitors = self._store.match_vectors(competitor_ids, chunk.channel)
                 competitor_scores = cosine_scores(

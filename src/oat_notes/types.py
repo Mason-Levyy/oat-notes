@@ -39,6 +39,7 @@ class AudioChunk:
     turn_id: int = 0
     turn_end: bool = True
     manual_speaker_index: int | None = None
+    manual_pressed_at: float | None = None
     speech_seconds: float | None = None
     speech_start: float | None = None
     speech_end: float | None = None

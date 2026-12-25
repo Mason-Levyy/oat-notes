@@ -79,12 +79,27 @@ ProfileLearningSink = Callable[[ProfileLearningUpdate], None]
 PROGRESS_STEP_SECONDS = 0.25
 HAND_OVER_POLL_SECONDS = 0.1
 STALL_LIMIT_SECONDS = 120.0
+MANUAL_PRESS_SECONDS = 8.0
 
 
 @dataclass(frozen=True)
 class _Split:
     channel: Channel
     speaker_index: int | None = None
+    pressed_at: float = 0.0
+
+
+@dataclass(frozen=True)
+class _Press:
+    speaker_index: int
+    pressed_at: float
+    mid_turn: bool
+    turn: int | None
+
+
+@dataclass(frozen=True)
+class _Forget:
+    speaker_index: int
 
 
 @dataclass(frozen=True)
@@ -130,6 +145,7 @@ class Pipeline:
         speaker_tracking_sink: TrackingSink | None = None,
         profile_learning_sink: ProfileLearningSink | None = None,
         hints: Callable[[], TranscriptionHints] | None = None,
+        manual_release_sink: Callable[[Channel], None] | None = None,
     ) -> None:
         self._hints = hints
         self._config = config
@@ -140,6 +156,7 @@ class Pipeline:
         self._speaker_resolver = speaker_resolver
         self._speaker_tracking_sink = speaker_tracking_sink
         self._profile_learning_sink = profile_learning_sink
+        self._manual_release_sink = manual_release_sink
         self._channels = channels
         self.frame_queue: queue.Queue = queue.Queue(maxsize=512)
         self._chunk_queue: queue.Queue = queue.Queue()
@@ -162,7 +179,7 @@ class Pipeline:
         self._tracking_enabled = tracking_enabled
         self._learning_enabled = learning_enabled
         self._tracking_queue: queue.Queue | None = (
-            queue.Queue(maxsize=8) if tracking_enabled else None
+            queue.Queue(maxsize=2 * len(channels)) if tracking_enabled else None
         )
         self._tracking_buffers = (
             {
@@ -201,8 +218,11 @@ class Pipeline:
             )
             for channel in channels
         }
-        self._pending_manual: dict[Channel, int | None] = dict.fromkeys(channels)
-        self._manual_turns: dict[tuple[Channel, int], int] = {}
+        self._pending_manual: dict[Channel, _Press | None] = dict.fromkeys(channels)
+        self._spent_press: float | None = None
+        self._retargeted: dict[int, int] = {}
+        self._latest_press: dict[Channel, float | None] = dict.fromkeys(channels)
+        self._manual_turns: dict[tuple[Channel, int], _Press] = {}
         self._learning_lock = threading.Lock()
         self._learning_generation = 0
         self._profile_candidate: _ProfileCandidate | None = None
@@ -322,10 +342,100 @@ class Pipeline:
         """
         return self._post(_Split(channel), "split")
 
-    def manual_override(self, channel: Channel, speaker_index: int) -> bool:
-        """Cut now and force only the next/current VAD turn to one speaker."""
+    def manual_override(
+        self, channel: Channel, speaker_index: int, pressed_at: float | None = None
+    ) -> bool:
+        """Cut now and force only the next/current VAD turn to one speaker.
+        Calls sharing ``pressed_at`` are one press, and one source takes it:
+        one talking at the press (the far side if both were), else the first
+        to speak."""
         self._reset_tracking(channel, speaker_index)
-        return self._post(_Split(channel, speaker_index), "manual override")
+        if pressed_at is None:
+            pressed_at = self._clock.now()
+        self._latest_press[channel] = pressed_at
+        return self._post(_Split(channel, speaker_index, pressed_at), "manual override")
+
+    def forget_speaker(self, speaker_index: int) -> None:
+        """Drop any press still waiting to name this person."""
+        self._post(_Forget(speaker_index), "forget speaker")
+
+    def retarget_speaker(self, old_index: int, new_index: int) -> None:
+        """Audio already claimed for, or waiting to name, ``old_index`` belongs
+        to ``new_index``. Indices are never reused, so this holds for good."""
+        self._retargeted[old_index] = new_index
+
+    def _release_manual(self, channel: Channel, pressed_at: float) -> None:
+        """Give up on a press. The source is only handed back to live
+        tracking if no newer press is on its way to it."""
+        waiting = self._pending_manual[channel]
+        if waiting is not None and waiting.pressed_at <= pressed_at:
+            self._pending_manual[channel] = None
+        if pressed_at == self._latest_press[channel]:
+            self._reset_tracking(channel, None)
+            self._hand_back(channel)
+
+    def _hand_back(self, channel: Channel) -> None:
+        if self._manual_release_sink is not None:
+            self._manual_release_sink(channel)
+
+    def _claim_manual(self, chunk: AudioChunk) -> _Press | None:
+        channel = chunk.channel
+        press = self._pending_manual.get(channel)
+        if press is None:
+            return None
+        if chunk.start - press.pressed_at > MANUAL_PRESS_SECONDS:
+            self._release_manual(channel, press.pressed_at)
+            return None
+        if (chunk.speech_seconds or 0.0) < self._config.min_speech_seconds:
+            return None
+        if self._outranked(press, chunk):
+            return None
+        self._pending_manual[channel] = None
+        self._spent_press = press.pressed_at
+        for other, waiting in list(self._pending_manual.items()):
+            if waiting is not None and waiting.pressed_at == press.pressed_at:
+                self._release_manual(other, press.pressed_at)
+        return press
+
+    def _outranked(self, press: _Press, chunk: AudioChunk) -> bool:
+        """Whether another source still talking has a better claim on this
+        press: it was talking at the press and this one was not, or both were
+        and it is the far side, or neither was and it spoke sooner."""
+        spoke = chunk.start if chunk.speech_start is None else chunk.speech_start
+        for channel, waiting in self._pending_manual.items():
+            if (
+                channel == chunk.channel
+                or waiting is None
+                or waiting.pressed_at != press.pressed_at
+            ):
+                continue
+            heard = self._chunkers[channel].voiced_since
+            if heard is None or heard - press.pressed_at > MANUAL_PRESS_SECONDS:
+                continue
+            if waiting.mid_turn != press.mid_turn:
+                if waiting.mid_turn:
+                    return True
+            elif channel is Channel.LOOPBACK if press.mid_turn else heard < spoke:
+                return True
+        return False
+
+    def _expire_manual(self, now: float) -> None:
+        for channel, press in list(self._pending_manual.items()):
+            if press is None or now - press.pressed_at <= MANUAL_PRESS_SECONDS:
+                continue
+            began = self._chunkers[channel].speech_start
+            if began is None or began - press.pressed_at > MANUAL_PRESS_SECONDS:
+                self._release_manual(channel, press.pressed_at)
+
+    def _end_head_starts(self) -> None:
+        """A source was mid-turn at a press only until that turn is over."""
+        for channel, press in self._pending_manual.items():
+            if (
+                press is not None
+                and press.mid_turn
+                and self._chunkers[channel].turn != press.turn
+            ):
+                self._pending_manual[channel] = replace(press, mid_turn=False)
 
     def _post(self, command: object, what: str) -> bool:
         try:
@@ -611,16 +721,17 @@ class Pipeline:
     def _queue_chunk(self, chunk: AudioChunk) -> None:
         key = (chunk.channel, chunk.turn_id)
         if key not in self._manual_turns:
-            pending = self._pending_manual.get(chunk.channel)
-            if pending is not None:
-                self._manual_turns[key] = pending
-                self._pending_manual[chunk.channel] = None
-        manual = self._manual_turns.get(key)
-        self._hand_over(
-            self._chunk_queue,
-            replace(chunk, manual_speaker_index=manual),
-            self._worker_thread,
-        )
+            claimed = self._claim_manual(chunk)
+            if claimed is not None:
+                self._manual_turns[key] = claimed
+        press = self._manual_turns.get(key)
+        if press is not None:
+            chunk = replace(
+                chunk,
+                manual_speaker_index=press.speaker_index,
+                manual_pressed_at=press.pressed_at,
+            )
+        self._hand_over(self._chunk_queue, chunk, self._worker_thread)
         if chunk.turn_end:
             self._manual_turns.pop(key, None)
 
@@ -683,17 +794,40 @@ class Pipeline:
             self._begin_profile_learning(block)
         elif isinstance(block, _CancelProfileLearning):
             self._cancel_profile_learning()
+        elif isinstance(block, _Forget):
+            self._forget_presses(block.speaker_index)
         elif isinstance(block, _Split):
+            mid_turn = self._chunkers[block.channel].speaking
             forced = self._chunkers[block.channel].split()
             if forced is not None:
                 self._queue_chunk(forced)
-            if block.speaker_index is not None:
-                self._pending_manual[block.channel] = block.speaker_index
+            if block.speaker_index is None:
+                return
+            if block.pressed_at == self._spent_press:
+                self._release_manual(block.channel, block.pressed_at)
+            else:
+                self._pending_manual[block.channel] = _Press(
+                    block.speaker_index,
+                    block.pressed_at,
+                    mid_turn,
+                    self._chunkers[block.channel].turn,
+                )
         else:
             channel, timestamp, samples = cast("tuple[Channel, float, np.ndarray]", block)
             self._flush_quiet_channels(timestamp)
             for chunk in self._chunkers[channel].push(timestamp, samples):
                 self._queue_chunk(chunk)
+            self._end_head_starts()
+            self._expire_manual(timestamp)
+
+    def _forget_presses(self, speaker_index: int) -> None:
+        for channel, press in list(self._pending_manual.items()):
+            if press is not None and press.speaker_index == speaker_index:
+                self._release_manual(channel, press.pressed_at)
+        for key, press in list(self._manual_turns.items()):
+            if press.speaker_index == speaker_index:
+                del self._manual_turns[key]
+                self._release_manual(key[0], press.pressed_at)
 
     def _run_speaker_tracker(self) -> None:
         tracking_queue = self._tracking_queue
@@ -720,7 +854,7 @@ class Pipeline:
         with self._tracking_lock:
             if generation != self._tracking_generations[chunk.channel]:
                 return
-        if not resolver.wants_embedding(chunk):
+        if not resolver.wants_tracking(chunk):
             return
         embedding = resolver.embed_for_tracking(chunk)
         decision = resolver.resolve(chunk, embedding)
@@ -802,6 +936,11 @@ class Pipeline:
                     log.error("delivering a transcript line failed: %s", error_kind(error))
                 finally:
                     self._transcribing_since = None
+                    if (
+                        chunk.manual_pressed_at is not None
+                        and chunk.manual_pressed_at == self._latest_press[chunk.channel]
+                    ):
+                        self._hand_back(chunk.channel)
                 self._chunks_done += 1
             else:
                 if not self._abandoned.is_set():
@@ -847,6 +986,9 @@ class Pipeline:
                     embedding = future.result()
                 except Exception as error:
                     log.error("speaker recognition failed: %s", error_kind(error))
+            manual = chunk.manual_speaker_index
+            if manual in self._retargeted:
+                chunk = replace(chunk, manual_speaker_index=self._retargeted[manual])
             decision = self._speaker_resolver.resolve(chunk, embedding)
             segment = replace(
                 segment,

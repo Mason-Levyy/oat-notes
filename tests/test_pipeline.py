@@ -458,7 +458,7 @@ def test_manual_profile_learning_saves_one_three_second_source_sample(tmp_path):
     pipeline.finish()
 
     assert store.profile(alice.speaker_id).enrollment_seconds == 3.0
-    assert store.profile_vector(alice.speaker_id, Channel.MIC).source_specific is True
+    assert store.profile_vector(alice.speaker_id, Channel.MIC).source_specific is False
     assert store.profile_vector(alice.speaker_id, Channel.LOOPBACK).source_specific is False
     assert [event.phase for event in updates][-1] == "saved"
     assert [event.phase for event in updates].count("saved") == 1

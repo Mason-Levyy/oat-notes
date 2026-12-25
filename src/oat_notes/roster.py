@@ -30,7 +30,7 @@ def assign_hotkey_slots(speakers: Iterable[Speaker]) -> list[Speaker]:
 
 def next_free_slot(roster: Sequence[Speaker], bank: int) -> int:
     """The first empty slot in the current bank, else the first past everyone."""
-    used = {speaker.hotkey_slot for speaker in roster}
+    used = {speaker.hotkey_slot for speaker in roster if speaker.active}
     start = bank * HOTKEYS_PER_BANK
     for slot in range(start, start + HOTKEYS_PER_BANK):
         if slot not in used:

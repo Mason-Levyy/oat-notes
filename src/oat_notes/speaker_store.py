@@ -7,6 +7,7 @@ never enters this database.
 from __future__ import annotations
 
 import sqlite3
+import threading
 import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -99,7 +100,15 @@ class SpeakerStore:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or (app_data_dir() / "speakers.db")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._match_cache: dict[tuple[str, Channel, str], MatchVector | None] = {}
+        self._writes = 0
+        self._cache_lock = threading.Lock()
         self._migrate()
+
+    def _changed(self) -> None:
+        with self._cache_lock:
+            self._writes += 1
+            self._match_cache.clear()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=10.0)
@@ -226,6 +235,7 @@ class SpeakerStore:
             cursor = connection.execute("DELETE FROM speakers WHERE id = ?", (speaker_id,))
             if cursor.rowcount != 1:
                 raise KeyError("speaker not found")
+        self._changed()
 
     def reset_profile(self, speaker_id: str) -> SpeakerProfile:
         with self._connect() as connection:
@@ -236,6 +246,7 @@ class SpeakerStore:
             connection.execute(
                 "DELETE FROM voice_samples WHERE speaker_id = ?", (speaker_id,)
             )
+        self._changed()
         return self.profile(speaker_id)
 
     def profile(
@@ -291,6 +302,21 @@ class SpeakerStore:
         quality: float,
         model_key: str = DEFAULT_MODEL_KEY,
     ) -> SpeakerProfile:
+        self.add_sample_row(
+            speaker_id, embedding, source, speech_seconds, quality, model_key
+        )
+        return self.profile(speaker_id, model_key)
+
+    def add_sample_row(
+        self,
+        speaker_id: str,
+        embedding: np.ndarray,
+        source: Channel,
+        speech_seconds: float,
+        quality: float,
+        model_key: str = DEFAULT_MODEL_KEY,
+    ) -> int:
+        """``add_sample``, returning the row id so it can be taken back."""
         if not np.isfinite(speech_seconds) or speech_seconds < MIN_SAMPLE_SPEECH_SECONDS:
             raise ValueError("voice samples require at least one second of speech")
         if not np.isfinite(quality) or not 0.0 <= quality <= 1.0:
@@ -301,7 +327,7 @@ class SpeakerStore:
                 "SELECT 1 FROM speakers WHERE id = ?", (speaker_id,)
             ).fetchone():
                 raise KeyError("speaker not found")
-            connection.execute(
+            cursor = connection.execute(
                 """
                 INSERT INTO voice_samples(
                     speaker_id, model_key, source, speech_seconds, quality,
@@ -331,11 +357,18 @@ class SpeakerStore:
                 """,
                 (speaker_id, source.value, MAX_SAMPLES_PER_SOURCE),
             )
-        return self.profile(speaker_id, model_key)
+        self._changed()
+        return int(cursor.lastrowid or 0)
+
+    def delete_sample(self, sample_id: int) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM voice_samples WHERE id = ?", (sample_id,))
+        self._changed()
 
     @staticmethod
     def _centroid(rows: Iterable[sqlite3.Row]) -> np.ndarray | None:
         vectors = []
+        seconds = []
         dimension = None
         for row in rows:
             row_dimension = int(row["dimension"])
@@ -346,9 +379,10 @@ class SpeakerStore:
             vector = np.frombuffer(row["embedding"], dtype=np.float32)
             if vector.size == row_dimension:
                 vectors.append(vector)
+                seconds.append(float(row["speech_seconds"]))
         if not vectors:
             return None
-        return normalize(np.mean(np.stack(vectors), axis=0))
+        return normalize(np.average(np.stack(vectors), axis=0, weights=seconds))
 
     def match_vectors(
         self,
@@ -358,13 +392,28 @@ class SpeakerStore:
     ) -> tuple[MatchVector, ...]:
         candidates = []
         for speaker_id in dict.fromkeys(speaker_ids):
-            profile = self.profile(speaker_id, model_key)
-            if profile.state != "ready":
-                continue
-            vector = self.profile_vector(speaker_id, source, model_key)
+            vector = self._match_vector(speaker_id, source, model_key)
             if vector is not None:
                 candidates.append(vector)
         return tuple(candidates)
+
+    def _match_vector(
+        self, speaker_id: str, source: Channel, model_key: str
+    ) -> MatchVector | None:
+        """A ready profile's centroid, cached until this store next writes."""
+        key = (speaker_id, source, model_key)
+        try:
+            return self._match_cache[key]
+        except KeyError:
+            pass
+        writes = self._writes
+        profile = self.find(speaker_id, model_key)
+        ready = profile is not None and profile.state == "ready"
+        vector = self.profile_vector(speaker_id, source, model_key) if ready else None
+        with self._cache_lock:
+            if writes == self._writes:
+                self._match_cache[key] = vector
+        return vector
 
     def profile_vector(
         self,
@@ -376,18 +425,23 @@ class SpeakerStore:
         with self._connect() as connection:
             source_rows = connection.execute(
                 """
-                SELECT dimension, embedding FROM voice_samples
+                SELECT dimension, embedding, speech_seconds FROM voice_samples
                 WHERE speaker_id = ? AND model_key = ? AND source = ?
                 ORDER BY id
                 """,
                 (speaker_id, model_key, source.value),
             ).fetchall()
-            centroid = self._centroid(source_rows)
+            source_seconds = sum(float(row["speech_seconds"]) for row in source_rows)
+            centroid = (
+                self._centroid(source_rows)
+                if source_seconds >= READY_SPEECH_SECONDS
+                else None
+            )
             source_specific = centroid is not None
             if centroid is None:
                 rows = connection.execute(
                     """
-                    SELECT dimension, embedding FROM voice_samples
+                    SELECT dimension, embedding, speech_seconds FROM voice_samples
                     WHERE speaker_id = ? AND model_key = ?
                     ORDER BY id
                     """,

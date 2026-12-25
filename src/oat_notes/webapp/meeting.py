@@ -88,6 +88,8 @@ def start_session(state: AppState, body: Body) -> dict:
                 raise conflict(state.model_error or "model failed to load")
             raise conflict("transcription model is still loading")
         roster = _roster_from(state, body)
+        if roster and state.speaker_model_status == "loading":
+            raise conflict("speaker recognition is still loading, try again in a moment")
         meeting_name = parse_text(body, "name") or "meeting"
         options = SessionOptions(
             speakers=roster,
