@@ -64,18 +64,24 @@ class PriorityLock:
         return not (background_is_owed and self._waiting[True])
 
 
+def load_runtime():
+    """The optional OpenVINO GenAI package, or an ``ImportError`` saying how to
+    install it."""
+    try:
+        import openvino_genai
+    except ImportError as error:
+        raise ImportError(
+            "The local LLM is an optional extra — install it with:"
+            " uv sync --extra openvino"
+        ) from error
+    return openvino_genai
+
+
 class LlmEngine:
     def __init__(
         self, model: str, device: str = "CPU", offline: bool = False
     ) -> None:
-        try:
-            import openvino_genai
-        except ImportError as error:
-            raise RuntimeError(
-                "The local LLM is an optional extra — install it with:"
-                " uv sync --extra openvino"
-            ) from error
-
+        openvino_genai = load_runtime()
         model_dir = resolve_openvino_model(model, offline)
         self.model = model
         self._lock = PriorityLock()

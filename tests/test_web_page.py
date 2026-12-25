@@ -390,3 +390,17 @@ emit({ type: "status" });
 await settle();
 check("reason", $("statusline").textContent === "TRANSCRIPT NOT SAVED: FULL");
 """)
+
+
+def test_a_restart_with_another_model_redraws_the_model_settings():
+    page("""
+Object.assign(server.snapshot, { backend: "faster_whisper", transcription_model: "small.en",
+  settings: { whisper_model: "small.en" } });
+stream().onopen();
+await settle();
+check("before", $("model-message").textContent === "SMALL.EN READY");
+server.snapshot.transcription_model = "medium.en";
+stream().onopen();
+await settle();
+check("after", $("model-message").textContent.startsWith("RUNNING MEDIUM.EN"));
+""")

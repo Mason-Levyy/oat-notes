@@ -15,11 +15,11 @@ log = logging.getLogger(__name__)
 
 
 def update_settings(state: AppState, body: Body) -> dict:
-    try:
-        settings = state.settings.merged(body)
-    except (TypeError, ValueError) as error:
-        raise bad_request(str(error)) from error
     with state.lock:
+        try:
+            settings = state.settings.merged(body)
+        except (TypeError, ValueError) as error:
+            raise bad_request(str(error)) from error
         changes_a_chord = settings.hotkey_modifiers != state.settings.hotkey_modifiers
         changes_the_model = settings.whisper_model != state.settings.whisper_model
         if changes_a_chord or changes_the_model:
@@ -28,6 +28,8 @@ def update_settings(state: AppState, body: Body) -> dict:
             raise conflict("end the meeting before changing hotkeys")
         if state.session is not None and changes_the_model:
             raise conflict("end the meeting before changing the transcription model")
+        if changes_the_model and state.config.backend == "openvino":
+            raise conflict("this build runs a fixed OpenVINO model; the choice is unavailable")
         try:
             if state.save_settings is not None:
                 state.save_settings(settings)

@@ -214,3 +214,132 @@ def test_the_model_list_travels_to_the_browser_fastest_first():
 def test_an_unknown_whisper_model_is_refused():
     with pytest.raises(ValueError, match="whisper_model must be one of"):
         AppSettings.from_dict({"whisper_model": "large-v3"})
+
+
+def test_one_invalid_field_keeps_every_other_setting(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps({"dictation_tap_ms": 99999, "dictation_vocabulary": [["ada", "Ada"]]}),
+        encoding="utf-8",
+    )
+    store = SettingsStore(path)
+    loaded = store.load()
+    assert loaded.dictation_tap_ms == AppSettings().dictation_tap_ms
+    assert loaded.dictation_vocabulary == (("ada", "Ada"),)
+
+
+def test_a_chord_clash_in_the_file_resets_only_the_chords(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps(
+            {
+                "dictation_modifiers": ["ctrl", "win"],
+                "hotkey_modifiers": ["ctrl", "win"],
+                "dictation_vocabulary": [["ada", "Ada"]],
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = SettingsStore(path).load()
+    assert loaded.hotkey_modifiers == AppSettings().hotkey_modifiers
+    assert loaded.dictation_modifiers == AppSettings().dictation_modifiers
+    assert loaded.dictation_vocabulary == (("ada", "Ada"),)
+
+
+def test_a_utf8_byte_order_mark_is_accepted(tmp_path):
+    path = tmp_path / "settings.json"
+    body = json.dumps({"dictation_vocabulary": [["ada", "Ada"]]}).encode("utf-8")
+    path.write_bytes(b"\xef\xbb\xbf" + body)
+    assert SettingsStore(path).load().dictation_vocabulary == (("ada", "Ada"),)
+
+
+def test_a_file_with_a_rejected_field_is_copied_aside(tmp_path):
+    path = tmp_path / "settings.json"
+    original = json.dumps({"dictation_tap_ms": "fast", "dictation_vocabulary": [["ada", "Ada"]]})
+    path.write_text(original, encoding="utf-8")
+    SettingsStore(path).load()
+    assert (tmp_path / "settings.invalid.json").read_text(encoding="utf-8") == original
+
+
+def test_an_unreadable_file_is_copied_aside_before_a_save(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"dictation_vocabulary": [["ada", "Ada"]]}), encoding="utf-8")
+    store = SettingsStore(path)
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(type(path), "read_bytes", refuse)
+    assert store.load() == AppSettings()
+    monkeypatch.undo()
+    assert (tmp_path / "settings.invalid.json").exists()
+
+
+def test_a_file_that_cannot_be_copied_is_never_overwritten(tmp_path, monkeypatch):
+    import shutil
+
+    path = tmp_path / "settings.json"
+    original = json.dumps({"dictation_vocabulary": [["ada", "Ada"]]})
+    path.write_text(original, encoding="utf-8")
+    store = SettingsStore(path)
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(type(path), "read_bytes", refuse)
+    monkeypatch.setattr(shutil, "copyfile", refuse)
+    loaded = store.load()
+    monkeypatch.undo()
+    monkeypatch.setattr(shutil, "copyfile", refuse)
+    with pytest.raises(OSError):
+        store.save(loaded)
+    assert path.read_text(encoding="utf-8") == original
+
+    monkeypatch.undo()
+    store.save(loaded)
+    assert (tmp_path / "settings.invalid.json").read_text(encoding="utf-8") == original
+    assert store.load() == loaded
+
+
+def test_a_chord_clash_keeps_the_chords_that_are_not_part_of_it(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps(
+            {
+                "dictation_modifiers": ["alt", "win"],
+                "dictation_email_modifiers": ["alt", "win"],
+                "hotkey_modifiers": ["alt", "shift"],
+                "dictation_replay_modifiers": ["ctrl", "shift"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = SettingsStore(path).load()
+    assert loaded.hotkey_modifiers == ("alt", "shift")
+    assert loaded.dictation_replay_modifiers == ("ctrl", "shift")
+    assert loaded.dictation_modifiers == AppSettings().dictation_modifiers
+    assert loaded.dictation_email_modifiers == AppSettings().dictation_email_modifiers
+
+
+def test_a_save_is_flushed_to_disk_before_it_replaces_the_file(tmp_path, monkeypatch):
+    import os
+
+    path = tmp_path / "settings.json"
+    store = SettingsStore(path)
+    events: list[str] = []
+    real_fsync = os.fsync
+    real_replace = type(path).replace
+
+    def record_fsync(fd):
+        events.append("fsync")
+        real_fsync(fd)
+
+    def record_replace(self, target):
+        events.append("replace")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(os, "fsync", record_fsync)
+    monkeypatch.setattr(type(path), "replace", record_replace)
+    store.save(AppSettings())
+    assert events == ["fsync", "replace"]
+    assert store.load() == AppSettings()

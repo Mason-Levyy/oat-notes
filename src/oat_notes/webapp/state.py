@@ -30,9 +30,12 @@ DEFAULT_SETTINGS = AppSettings()
 EMPTY_LIBRARY = {"speakers": [], "groups": [], "ready_seconds": READY_SPEECH_SECONDS}
 
 
-def dictation_options(settings: AppSettings) -> DictationOptions:
+def dictation_options(
+    settings: AppSettings, device_index: int | None = None
+) -> DictationOptions:
     """The single place persisted settings become runtime dictation options."""
     return DictationOptions(
+        device_index=device_index,
         enabled=settings.dictation_enabled,
         modifiers=settings.dictation_modifiers,
         email_modifiers=settings.dictation_email_modifiers,
@@ -77,10 +80,16 @@ class AppState:
         dictation: DictationController | None = None,
         shutdown: threading.Event | None = None,
         hub: EventHub | None = None,
+        device_index: int | None = None,
+        loopback_index: int | None = None,
+        use_loopback: bool = True,
     ) -> None:
         self.config = config
         self.transcriber = transcriber
         self.out_dir = out_dir
+        self.device_index = device_index
+        self.loopback_index = loopback_index
+        self.use_loopback = use_loopback
         self.settings = settings
         self.save_settings = save_settings
         self.speaker_store = speaker_store
@@ -169,6 +178,7 @@ class AppState:
                 ),
                 "meeting_name": self.meeting_name,
                 "backend": self.config.backend,
+                "transcription_model": self._transcription_model(),
                 "model_status": self.model_status,
                 "model_error": self.model_error,
                 "model_load_seconds": self.model_load_seconds,
@@ -187,6 +197,12 @@ class AppState:
             }
             report.update(self._session_status(session))
             return report
+
+    def _transcription_model(self) -> str:
+        if self.config.backend == "openvino":
+            device = getattr(self.transcriber, "device", self.config.openvino_device)
+            return f"{self.config.openvino_model} on {device}"
+        return self.config.model_name
 
     def speaker_status(self, index: int, speaker: Speaker, session: Session | None) -> dict:
         profile_state, enrollment_seconds = "untrained", 0.0
@@ -249,7 +265,7 @@ class AppState:
         """Re-bind the dictation chords from the current settings. Safe to
         call while a dictation is idle; the listener swaps bindings live."""
         if self.dictation is not None:
-            self.dictation.rebind(dictation_options(self.settings))
+            self.dictation.rebind(dictation_options(self.settings, self.device_index))
 
     def _is_superseded(self, model_name: str | None) -> bool:
         """A slow load must not replace a model chosen after it started."""

@@ -20,9 +20,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+CONSOLE_ONLY = ("wav", "seconds", "speakers", "name", "no_file")
 
-def main() -> None:
-    configure_logging()
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="oat-notes", description="Live meeting transcription for Windows."
     )
@@ -64,18 +65,21 @@ def main() -> None:
         "--speakers",
         default=None,
         metavar="NAMES",
-        help="comma-separated speakers; keys 1..N switch between them",
+        help="comma-separated speakers; Ctrl+Alt+1..N switch between them",
     )
     parser.add_argument(
         "--name",
-        default="meeting",
+        default=None,
         metavar="TITLE",
         help="meeting name used in the transcript filename (default: meeting)",
     )
     parser.add_argument(
         "--model",
         default=None,
-        help="whisper model name; overrides the Settings choice (default: small.en)",
+        help=(
+            "whisper model name for the faster_whisper backend; overrides the"
+            " Settings choice (default: small.en)"
+        ),
     )
     parser.add_argument(
         "--backend",
@@ -100,7 +104,7 @@ def main() -> None:
         default=None,
         metavar="DIR_OR_REPO",
         help=(
-            "OpenVINO LLM dir or HF repo for delayed transcript cleanup"
+            "with --ui: OpenVINO LLM dir or HF repo for delayed transcript cleanup"
             " (default: OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov)"
         ),
     )
@@ -111,7 +115,7 @@ def main() -> None:
         default=None,
         metavar="DEVICE",
         help=(
-            "OpenVINO device for the language model shared by transcript"
+            "with --ui: OpenVINO device for the language model shared by transcript"
             " cleanup and dictation formatting: CPU (default), GPU, or NPU."
             " GPU is usually faster for generation and leaves the NPU to"
             " Whisper; it falls back to CPU if the device refuses the model"
@@ -120,7 +124,10 @@ def main() -> None:
     parser.add_argument(
         "--no-cleanup",
         action="store_true",
-        help="don't load the transcript cleanup model",
+        help=(
+            "don't load the local language model: with --ui, transcripts are not"
+            " cleaned up and dictation is not reformatted as email"
+        ),
     )
     parser.add_argument(
         "--no-overlay",
@@ -131,7 +138,7 @@ def main() -> None:
         "--background",
         action="store_true",
         help=(
-            "start without opening the browser — for the Windows startup"
+            "with --ui: start without opening the browser, for the Windows startup"
             " shortcut. Launching the app again opens the UI on this instance"
         ),
     )
@@ -160,6 +167,12 @@ def main() -> None:
         action="store_true",
         help="with --ui: don't open the browser automatically",
     )
+    return parser
+
+
+def main() -> None:
+    configure_logging()
+    parser = build_parser()
     args = parser.parse_args()
 
     if args.list_devices:
@@ -184,8 +197,19 @@ def main() -> None:
     config = Config(**config_overrides)
 
     if args.ui:
-        from .webapp.bootstrap import serve
+        from .webapp.bootstrap import serve, tell_user
 
+        ignored = [
+            "--" + name.replace("_", "-")
+            for name in CONSOLE_ONLY
+            if getattr(args, name) != parser.get_default(name)
+        ]
+        if ignored:
+            tell_user(
+                f"{', '.join(ignored)} only works in console mode, so the UI was not"
+                " started. Remove it and start oat-notes again."
+            )
+            raise SystemExit(2)
         serve(
             config,
             args,
@@ -193,7 +217,13 @@ def main() -> None:
         )
         return
 
+    if args.name is None:
+        args.name = "meeting"
+
     from .transcriber import create_transcriber
+
+    if args.cleanup_model or args.llm_device:
+        log.warning("--cleanup-model and --llm-device only apply with --ui; ignored")
 
     if config.backend == "openvino":
         print(

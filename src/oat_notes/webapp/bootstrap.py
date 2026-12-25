@@ -4,8 +4,11 @@ the overlay, and loading the inference models off the UI thread."""
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import logging
 import os
+import socket
 import sys
 import threading
 import time
@@ -34,8 +37,9 @@ log = logging.getLogger(__name__)
 
 MODEL_LOAD_DELAY_SECONDS = 0.75
 EXIT_BACKSTOP_SECONDS = 5.0
-PORT_IN_USE_WINDOWS = 10048
-PORT_IN_USE_POSIX = 98
+PORT_UNAVAILABLE_WINDOWS = (10013, 10048)
+PORT_UNAVAILABLE_ERRNOS = (errno.EACCES, errno.EADDRINUSE)
+MESSAGE_BOX_ERROR_IN_FRONT = 0x10 | 0x10000
 
 
 def load_transcriber(state: AppState, config: Config) -> None:
@@ -88,8 +92,9 @@ def _load_cleaner(state: AppState, config: Config) -> None:
         return
     try:
         from ..cleanup import TranscriptCleaner
-        from ..llm import LlmEngine, model_is_cached
+        from ..llm import LlmEngine, load_runtime, model_is_cached
 
+        load_runtime()
         if not config.offline and not model_is_cached(config):
             print(f"Downloading language model ({config.cleanup_model})…", flush=True)
             state.cleaner_downloading()
@@ -191,15 +196,55 @@ def quit_from_overlay(state: AppState, open_ui: Callable[[], object]) -> None:
         state.shutdown.set()
 
 
+def reuse_address_allowed(os_name: str = os.name) -> bool:
+    """SO_REUSEADDR is for a quick restart on POSIX. On Windows it lets a second
+    socket bind a port another program is already listening on."""
+    return os_name != "nt"
+
+
+class _UiServer(ThreadingHTTPServer):
+    allow_reuse_address = reuse_address_allowed()
+
+
+def _port_is_unavailable(error: OSError) -> bool:
+    winerror = getattr(error, "winerror", None)
+    return winerror in PORT_UNAVAILABLE_WINDOWS or error.errno in PORT_UNAVAILABLE_ERRNOS
+
+
+def _held_on_every_address(port: int) -> bool:
+    """Windows lets a 127.0.0.1 bind succeed while another program listens on
+    0.0.0.0, even with SO_EXCLUSIVEADDRUSE, and takes its local traffic. Only
+    a wildcard bind is refused."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("0.0.0.0", port))
+        except OSError as error:
+            if _port_is_unavailable(error):
+                return True
+            raise
+    return False
+
+
 def _bind_port(port: int) -> ThreadingHTTPServer | None:
+    if port and not reuse_address_allowed() and _held_on_every_address(port):
+        return None
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server = _UiServer(("127.0.0.1", port), Handler)
     except OSError as error:
-        if getattr(error, "winerror", None) == PORT_IN_USE_WINDOWS or error.errno == PORT_IN_USE_POSIX:
+        if _port_is_unavailable(error):
             return None
         raise
     server.daemon_threads = True
     return server
+
+
+def tell_user(message: str) -> None:
+    """For a failure that stops start-up. A windowless process, such as the
+    installed app, has nowhere to print, so on Windows it shows a message box.
+    With a console the box would block a script or an SSH session."""
+    log.error(message)
+    if sys.platform == "win32" and sys.__stderr__ is None:
+        ctypes.windll.user32.MessageBoxW(None, message, "Oat Notes", MESSAGE_BOX_ERROR_IN_FRONT)
 
 
 def serve(config: Config, args: argparse.Namespace, open_browser: bool = True) -> None:
@@ -225,9 +270,10 @@ def serve(config: Config, args: argparse.Namespace, open_browser: bool = True) -
         webbrowser.open(url)
 
     overlay = Overlay(on_quit=lambda: quit_from_overlay(state, open_ui), on_open_ui=open_ui)
+    device_index = getattr(args, "device_index", None)
     dictation = DictationController(
         config,
-        options=dictation_options(settings),
+        options=dictation_options(settings, device_index),
         on_phase=DictationPhaseRelay(overlay, hub),
         level_sink=overlay.post_level,
     )
@@ -242,16 +288,24 @@ def serve(config: Config, args: argparse.Namespace, open_browser: bool = True) -
         dictation=dictation,
         shutdown=shutdown,
         hub=hub,
+        device_index=device_index,
+        loopback_index=getattr(args, "loopback_index", None),
+        use_loopback=not getattr(args, "no_loopback", False),
     )
-    state.recovered = [str(path) for path in recover_journals(args.out_dir)]
-    for path in state.recovered:
-        print(f"Recovered an unsaved transcript from a previous run: {path}", flush=True)
     Handler.state = state
     Handler.port = args.port
     server = _bind_port(args.port)
     if server is None:
-        _already_running(url, open_browser)
-        return
+        instance.release()
+        tell_user(
+            f"Port {args.port} is in use by another program or reserved by Windows,"
+            " so the UI cannot start. Close that program, or start oat-notes with a"
+            " different --port."
+        )
+        raise SystemExit(1)
+    state.recovered = [str(path) for path in recover_journals(args.out_dir)]
+    for path in state.recovered:
+        print(f"Recovered an unsaved transcript from a previous run: {path}", flush=True)
 
     dictation.bind(hotkey_listener)
     dictation.start()
@@ -286,11 +340,12 @@ def shut_down(
     state.shutdown.set()
     meeting.save_before_quit(state)
     exit_backstop()
+    server.shutdown()
+    server.server_close()
     instance.release()
     dictation.stop()
     flush_pending_restore()
     hotkey_listener.stop()
-    server.shutdown()
 
 
 def _already_running(url: str, open_browser: bool) -> None:

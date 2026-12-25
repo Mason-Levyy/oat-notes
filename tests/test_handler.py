@@ -1,6 +1,7 @@
 """The HTTP layer end to end: a real ThreadingHTTPServer, a bare AppState."""
 
 import json
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -110,3 +111,14 @@ def test_an_unexpected_error_is_answered_without_logging_its_message(server, cap
     assert status == 500
     assert "OSError" in caplog.text
     assert "spoken" not in caplog.text
+
+
+def test_a_negative_content_length_is_refused_without_reading_the_body(server):
+    port = server.server_address[1]
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        client.sendall(
+            f"POST /api/stop HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n"
+            "Content-Length: -1\r\n\r\n".encode()
+        )
+        reply = client.recv(1024)
+    assert b" 400 " in reply.splitlines()[0] + b" "

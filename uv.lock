@@ -264,7 +264,9 @@ version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "faster-whisper" },
+    { name = "huggingface-hub" },
     { name = "numpy" },
+    { name = "onnxruntime" },
     { name = "pyaudiowpatch" },
     { name = "pynput" },
     { name = "sherpa-onnx" },
@@ -287,7 +289,9 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "faster-whisper", specifier = ">=1.1" },
+    { name = "huggingface-hub", specifier = ">=1.23,<2" },
     { name = "numpy", specifier = ">=1.26" },
+    { name = "onnxruntime", specifier = ">=1.27,<2" },
     { name = "openvino-genai", marker = "extra == 'openvino'", specifier = ">=2026.2.1.0" },
     { name = "pyaudiowpatch", specifier = ">=0.2.12" },
     { name = "pynput", specifier = ">=1.8.2" },
