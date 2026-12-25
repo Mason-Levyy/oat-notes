@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Callable
 from dataclasses import replace
 from http.server import ThreadingHTTPServer
 
@@ -179,6 +180,17 @@ class DictationPhaseRelay:
             self._hub.publish({"type": "dictation", "phase": phase, **details})
 
 
+def quit_from_overlay(state: AppState, open_ui: Callable[[], object]) -> None:
+    """The overlay cannot ask for guest names or confirm, so with a meeting
+    unfinished it shows the page, whose OFF does."""
+    with state.lock:
+        unfinished = state.meeting_unfinished()
+    if unfinished:
+        open_ui()
+    else:
+        state.shutdown.set()
+
+
 def _bind_port(port: int) -> ThreadingHTTPServer | None:
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -208,7 +220,11 @@ def serve(config: Config, args: argparse.Namespace, open_browser: bool = True) -
     hotkey_listener = HotkeyListener()
     shutdown = threading.Event()
     hub = EventHub()
-    overlay = Overlay(on_quit=shutdown.set, on_open_ui=lambda: webbrowser.open(url))
+
+    def open_ui() -> None:
+        webbrowser.open(url)
+
+    overlay = Overlay(on_quit=lambda: quit_from_overlay(state, open_ui), on_open_ui=open_ui)
     dictation = DictationController(
         config,
         options=dictation_options(settings),
@@ -255,13 +271,25 @@ def serve(config: Config, args: argparse.Namespace, open_browser: bool = True) -
     except KeyboardInterrupt:
         log.info("interrupted")
     print("Shutting down…", flush=True)
+    shut_down(state, instance, dictation, hotkey_listener, server)
+
+
+def shut_down(
+    state: AppState,
+    instance: SingleInstance,
+    dictation: DictationController,
+    hotkey_listener: HotkeyListener,
+    server: ThreadingHTTPServer,
+) -> None:
+    """Save first: the backstop kills the process a few seconds after it is
+    armed, however much of a meeting is still unwritten."""
+    state.shutdown.set()
+    meeting.save_before_quit(state)
     exit_backstop()
     instance.release()
     dictation.stop()
     flush_pending_restore()
     hotkey_listener.stop()
-    if state.session is not None:
-        meeting.stop_session(state, {})
     server.shutdown()
 
 

@@ -12,13 +12,21 @@ from ..session import SessionEvents
 from ..types import AttributionSource, Channel, TranscriptSegment
 
 if TYPE_CHECKING:
+    from ..line_feed import LineFeed
     from ..pipeline import ProfileLearningUpdate
     from .state import AppState
 
 
 class SessionBridge:
+    """Bound to the line feed of the meeting it was made for. Each meeting gets
+    a new feed, so a late event from a superseded one is dropped."""
+
     def __init__(self, state: AppState) -> None:
         self._state = state
+        self._lines: LineFeed = state.lines
+
+    def _superseded(self) -> bool:
+        return self._lines is not self._state.lines
 
     def events(self) -> SessionEvents:
         return SessionEvents(
@@ -35,6 +43,8 @@ class SessionBridge:
     def on_segment(
         self, segment: TranscriptSegment, label: str, latency: float, line_id: int
     ) -> None:
+        if self._superseded():
+            return
         session = self._state.session
         line = {
             "id": line_id,
@@ -50,15 +60,17 @@ class SessionBridge:
             "attribution": segment.attribution,
             "confidence": segment.confidence,
         }
-        self._state.lines.append(line)
+        self._lines.append(line)
         self._state.hub.publish({"type": "line", **line})
 
     def on_line_cleaned(self, line_id: int, text: str | None) -> None:
+        if self._superseded():
+            return
         if text is None:
-            if self._state.lines.drop(line_id):
+            if self._lines.drop(line_id):
                 self._state.hub.publish({"type": "line_drop", "id": line_id})
             return
-        change = self._state.lines.update(line_id, text=text)
+        change = self._lines.update(line_id, text=text)
         if change is not None:
             before, updated = change
             self._state.hub.publish(
@@ -78,7 +90,9 @@ class SessionBridge:
     ) -> None:
         """Re-render one transcript line under a new speaker, riding the same
         line_update event the cleanup pass already uses."""
-        change = self._state.lines.update(
+        if self._superseded():
+            return
+        change = self._lines.update(
             line_id, label=name, speaker_index=index, attribution=source, confidence=confidence
         )
         if change is not None:
@@ -86,7 +100,7 @@ class SessionBridge:
 
     def on_speaker(self, index: int) -> None:
         session = self._state.session
-        if session is None or index >= len(session.roster):
+        if self._superseded() or session is None or index >= len(session.roster):
             return
         if len(session.roster) != len(self._state.roster):
             self._state.sync_roster(session)
@@ -100,6 +114,8 @@ class SessionBridge:
         source: AttributionSource,
         confidence: float | None,
     ) -> None:
+        if self._superseded():
+            return
         session = self._state.session
         self._state.hub.publish(
             {
@@ -114,11 +130,17 @@ class SessionBridge:
         self._state.publish_status()
 
     def on_hotkey_bank(self, bank: int) -> None:
+        if self._superseded():
+            return
         self._state.hub.publish({"type": "hotkey_bank", "bank": bank})
 
     def on_profile_learning(self, update: ProfileLearningUpdate) -> None:
+        if self._superseded():
+            return
         self._state.hub.publish({"type": "profile_learning", **update.to_dict()})
 
     def on_note(self, note: dict) -> None:
-        self._state.lines.add_note(note)
+        if self._superseded():
+            return
+        self._lines.add_note(note)
         self._state.hub.publish({"type": "note", **note})

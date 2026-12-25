@@ -21,9 +21,11 @@ def update_settings(state: AppState, body: Body) -> dict:
         raise bad_request(str(error)) from error
     with state.lock:
         changes_a_chord = settings.hotkey_modifiers != state.settings.hotkey_modifiers
+        changes_the_model = settings.whisper_model != state.settings.whisper_model
+        if changes_a_chord or changes_the_model:
+            state.refuse_while_saving()
         if state.session is not None and changes_a_chord:
             raise conflict("end the meeting before changing hotkeys")
-        changes_the_model = settings.whisper_model != state.settings.whisper_model
         if state.session is not None and changes_the_model:
             raise conflict("end the meeting before changing the transcription model")
         try:

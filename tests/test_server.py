@@ -33,6 +33,7 @@ class FakeSession:
         self.current_speaker = None
         self.profile_learning = None
         self.channels = (Channel.MIC,)
+        self.warning = None
         self.hotkey_bank = 0
 
     def elapsed(self):

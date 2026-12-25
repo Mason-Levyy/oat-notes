@@ -757,13 +757,18 @@ body {
       </div>
 
       <div class="live" id="backfill">
-        <div class="pixel" style="font-size:9px">NAME YOUR GUESTS</div>
+        <div class="pixel" style="font-size:9px" id="backfill-title">NAME YOUR GUESTS</div>
         <div id="guest-fields" style="display:flex;flex-direction:column;gap:12px"></div>
         <button class="btn start" id="finalize-btn">&#9654; SAVE TRANSCRIPT</button>
+        <button type="button" class="mini danger" id="give-up-btn" style="width:100%" hidden>GIVE UP ON SAVING</button>
       </div>
     </aside>
 
     <main class="stage">
+      <div class="statusline pixel" id="recovery" role="status" hidden>
+        <span class="saved" id="recovery-text"></span>
+        <button type="button" class="mini" id="recovery-dismiss">DISMISS</button>
+      </div>
       <div class="statusline pixel" id="statusline"></div>
       <div class="screen" id="screen" aria-live="polite">
         <div class="empty pixel" id="empty">
@@ -895,7 +900,9 @@ function post(path, body) {
 }
 
 function refreshState() {
-  return fetch("/api/state").then((r) => r.json()).then(applyState);
+  return fetch("/api/state").then((r) => r.json()).then((s) => {
+    if (!showError(s)) applyState(s);
+  });
 }
 
 function showError(result, target) {
@@ -994,7 +1001,7 @@ function shortcutHtml(shortcut) {
   const editing = editingShortcut === shortcut.id;
   const current = (settings[shortcut.label] || "").toUpperCase();
   if (!editing) {
-    const locked = shortcut.lockedWhileRecording && state.recording;
+    const locked = shortcut.lockedWhileRecording && (state.recording || state.saving);
     return `<div class="shortcut-row"><div class="shortcut-head">` +
       `<span class="shortcut-name pixel">${shortcut.name}</span>` +
       `<span class="shortcut-chord${current === "OFF" ? " off" : ""}">${escapeHtml(current)}</span>` +
@@ -1249,7 +1256,7 @@ function startRecording(speaker) {
 
 function renderLibrarySettings() {
   renderEnrollmentStatus();
-  const disabled = !!state.recording || enrollmentBusy();
+  const disabled = !!state.recording || !!state.saving || enrollmentBusy();
   const recordDisabled = disabled || state.speaker_model_status !== "ready";
   const list = $("library-list");
   list.innerHTML = "";
@@ -1432,7 +1439,7 @@ function renderModelSettings() {
     option.className = "modifier-option pixel";
     option.innerHTML =
       `<input type="radio" name="whisper-model" value="${escapeHtml(model.name)}"` +
-      `${model.name === chosen ? " checked" : ""}${state.recording ? " disabled" : ""}>` +
+      `${model.name === chosen ? " checked" : ""}${state.recording || state.saving ? " disabled" : ""}>` +
       `<span>${escapeHtml(model.name.toUpperCase())}<br>${escapeHtml(model.label.toUpperCase())}</span>`;
     option.querySelector("input").onchange = () => saveModel(model.name);
     grid.appendChild(option);
@@ -1975,6 +1982,29 @@ function setRecording(recording) {
   }
 }
 
+function meetingUnfinished() {
+  return state.recording || state.saving || Array.isArray(state.pending_backfill);
+}
+
+function showSaveFailure(failed) {
+  $("give-up-btn").hidden = !failed;
+  $("backfill-title").textContent = failed ? "TRANSCRIPT NOT SAVED" : "NAME YOUR GUESTS";
+}
+
+function showSaving(saving) {
+  $("stop-btn").disabled = saving;
+  $("discard-btn").disabled = saving;
+  $("stop-btn").innerHTML = saving ? "SAVING…" : "&#9632; END MEETING";
+}
+
+let recoveryDismissed = false;
+function renderRecovery(paths) {
+  $("recovery").hidden = recoveryDismissed || !paths.length;
+  const plural = paths.length > 1 ? "S" : "";
+  $("recovery-text").innerHTML =
+    `RECOVERED ${paths.length} UNSAVED TRANSCRIPT${plural} &#9654; ${paths.map(escapeHtml).join("<br>")}`;
+}
+
 function applyState(s) {
   const previousEnrollment = state.enrollment;
   const previousProfileLearning = state.profile_learning;
@@ -2003,10 +2033,14 @@ function applyState(s) {
     };
     cleanupHint.textContent = cleanupHints[state.cleanup_status] || cleanupHints.unavailable;
   }
-  const pending = !s.recording && Array.isArray(s.pending_backfill);
-  $("setup").style.display = s.recording || pending ? "none" : "block";
-  $("live").style.display = s.recording ? "flex" : "none";
+  const saving = !!s.saving;
+  const pending = !s.recording && !saving && Array.isArray(s.pending_backfill);
+  $("setup").style.display = s.recording || saving || pending ? "none" : "block";
+  $("live").style.display = s.recording || saving ? "flex" : "none";
+  showSaving(saving);
+  renderRecovery(s.recovered || []);
   $("backfill").style.display = pending ? "flex" : "none";
+  showSaveFailure(!!s.save_failed);
 
   if (s.recording) sessionEpoch = Date.now() - (s.elapsed || 0) * 1000;
   const screen = $("screen");
@@ -2022,25 +2056,27 @@ function applyState(s) {
   if (s.recording) anchorLinePicker();
   else closeLinePicker();
 
-  if (pending) {
+  if (saving) {
+    $("statusline").textContent = "SAVING… KEEP OAT-NOTES OPEN";
+  } else if (s.recording) {
+    $("statusline").textContent = (s.warning || "").toUpperCase();
+  } else if (pending) {
     renderBackfill(s.pending_backfill);
-    $("statusline").innerHTML = "NAME YOUR GUESTS, THEN SAVE";
+    $("statusline").textContent = s.save_failed
+      ? String(s.save_error || "TRANSCRIPT NOT SAVED").toUpperCase()
+      : "NAME YOUR GUESTS, THEN SAVE";
   } else if (s.last_saved) {
     $("statusline").innerHTML = `<span class="saved">SAVED &#9654; ${escapeHtml(s.last_saved)}</span>`;
-  } else if (Array.isArray(s.recovered) && s.recovered.length) {
-    const count = s.recovered.length;
-    $("statusline").innerHTML =
-      `<span class="saved">RECOVERED ${count} UNSAVED TRANSCRIPT${count > 1 ? "S" : ""} &#9654; ${escapeHtml(s.recovered[s.recovered.length - 1])}</span>`;
   }
-  if (!s.recording && !pending && state.model_status === "loading") {
+  if (!s.recording && !saving && !pending && state.model_status === "loading") {
     $("statusline").textContent = "LOADING TRANSCRIPTION MODEL…";
     $("empty-title").textContent = "WARMING UP";
     $("empty-sub").textContent = "THE UI IS READY — THE MODEL IS LOADING";
-  } else if (!s.recording && !pending && state.model_status === "error") {
+  } else if (!s.recording && !saving && !pending && state.model_status === "error") {
     $("statusline").textContent = `MODEL ERROR: ${state.model_error || "UNKNOWN ERROR"}`;
     $("empty-title").textContent = "MODEL ERROR";
     $("empty-sub").textContent = "CHECK THE OAT-NOTES LOG";
-  } else if (!s.recording && !pending && !s.last_saved && modelReady) {
+  } else if (!s.recording && !saving && !pending && !s.last_saved && modelReady) {
     const elapsed = Number(state.model_load_seconds);
     $("statusline").textContent = Number.isFinite(elapsed) ? `MODEL READY IN ${elapsed.toFixed(1)}S` : "MODEL READY";
   }
@@ -2069,11 +2105,14 @@ $("setup").onsubmit = (event) => {
   });
 };
 
-$("stop-btn").onclick = () => post("/api/stop").then(applySaved);
+$("stop-btn").onclick = () => {
+  showSaving(true);
+  post("/api/stop").then(applySaved);
+};
 
 $("discard-btn").onclick = () => {
   if (!window.confirm("Discard this meeting without saving the transcript? This can't be undone.")) return;
-  post("/api/stop", { discard: true }).then(applyState);
+  post("/api/stop", { discard: true }).then(applySaved);
 };
 
 $("finalize-btn").onclick = () => {
@@ -2085,6 +2124,11 @@ $("finalize-btn").onclick = () => {
     else if (name) guestProfiles[input.dataset.guest] = { name };
   });
   post("/api/finalize", { guest_profiles: guestProfiles }).then(applySaved);
+};
+
+$("give-up-btn").onclick = () => {
+  if (!window.confirm("Give up on saving this meeting? Only what reached its crash-safety file is recovered, the next time oat-notes starts. Typed names are lost.")) return;
+  post("/api/give_up_save").then(applyOrShowError);
 };
 
 function attachTabComplete(input, getNames) {
@@ -2397,8 +2441,19 @@ $("dictation-form").onsubmit = (event) => {
 };
 
 $("quit-btn").onclick = () => {
+  const unfinished = meetingUnfinished();
+  const question = state.save_failed
+    ? "The transcript isn't saved. Turn oat-notes off? It will try once more; if that fails, only the crash-safety file is left."
+    : Array.isArray(state.pending_backfill)
+      ? "Guests aren't named yet. Turn oat-notes off? The meeting will be saved, without any names you haven't saved."
+      : "A meeting isn't finished. Turn oat-notes off? It will be saved first.";
+  if (unfinished && !window.confirm(question)) return;
   post("/api/quit").catch(() => {});
-  document.body.innerHTML = '<div class="pixel" style="padding:60px;text-align:center">POWERED OFF</div>';
+  document.body.innerHTML = `<div class="pixel" style="padding:60px;text-align:center">${unfinished ? "SAVING, THEN POWERING OFF" : "POWERED OFF"}</div>`;
+};
+$("recovery-dismiss").onclick = () => {
+  recoveryDismissed = true;
+  $("recovery").hidden = true;
 };
 
 const events = new EventSource("/api/events");

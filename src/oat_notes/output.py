@@ -17,15 +17,27 @@ log = logging.getLogger(__name__)
 
 CHANNEL_LABELS = {Channel.MIC: "Microphone", Channel.LOOPBACK: "System audio"}
 JOURNAL_SUFFIX = ".partial.txt"
+MAX_SLUG_LENGTH = 80
 
 
 def slugify(name: str) -> str:
     slug = re.sub(r"[^\w\-]+", "-", name.strip().lower()).strip("-")
-    return slug or "meeting"
+    return slug[:MAX_SLUG_LENGTH].rstrip("-") or "meeting"
 
 
 def _stem_for(started_at: datetime, name: str) -> str:
     return f"{slugify(name)}_{started_at:%Y-%m-%d_%H%M}"
+
+
+def _unused_stem(directory: Path, started_at: datetime, name: str) -> str:
+    """A stem no earlier meeting's transcript or journal is using: two meetings
+    with one name can start within the same minute."""
+    base = stem = _stem_for(started_at, name)
+    counter = 1
+    while any((directory / f"{stem}{suffix}").exists() for suffix in (".txt", JOURNAL_SUFFIX)):
+        counter += 1
+        stem = f"{base}_{counter}"
+    return stem
 
 
 def _force_to_disk(handle: TextIO) -> None:
@@ -48,6 +60,10 @@ class TranscriptJournal:
         self._path = path
         self._lock = threading.Lock()
         self._handle = None
+
+    @property
+    def stem(self) -> str:
+        return self._path.name.removesuffix(JOURNAL_SUFFIX)
 
     def append(self, line: str) -> None:
         with self._lock:
@@ -73,7 +89,8 @@ class TranscriptJournal:
 
 
 def journal_path_for(directory: Path, started_at: datetime, name: str) -> Path:
-    return directory / f"{_stem_for(started_at, name)}{JOURNAL_SUFFIX}"
+    """Call once, when the meeting starts: the transcript takes the same stem."""
+    return directory / f"{_unused_stem(directory, started_at, name)}{JOURNAL_SUFFIX}"
 
 
 def recover_journals(directory: Path) -> list[Path]:
@@ -195,6 +212,10 @@ class MeetingLog:
             self._segments[line_id] = replace(self._segments[line_id], speaker=speaker)
             return True
 
+    def drop_channel_labels(self) -> None:
+        """Only one source is being recorded after all."""
+        self._label_channels = False
+
     def rename(self, renames: dict[str, str]) -> None:
         with self._lock:
             self._segments = [
@@ -209,6 +230,10 @@ class MeetingLog:
         with self._lock:
             return not self._segments and not self._notes
 
+    def close_journal(self) -> None:
+        if self._journal is not None:
+            self._journal.close()
+
     def discard_journal(self) -> None:
         """Drop the crash-safety journal without saving (meeting discarded)."""
         if self._journal is not None:
@@ -220,7 +245,12 @@ class MeetingLog:
         """Write the transcript beside its final name and swap it in, so a
         failed write never leaves half a transcript, then drop the journal."""
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"{_stem_for(started_at, name)}.txt"
+        stem = (
+            self._journal.stem
+            if self._journal is not None
+            else _unused_stem(directory, started_at, name)
+        )
+        path = directory / f"{stem}.txt"
         unfinished = path.with_name(path.name + ".tmp")
         with self._lock:
             entries = [

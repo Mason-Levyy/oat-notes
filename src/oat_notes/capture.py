@@ -54,9 +54,11 @@ class AudioCapture:
 
     def stop(self) -> None:
         if self._stream is not None:
-            self._stream.stop_stream()
-            self._stream.close()
-            self._stream = None
+            stream, self._stream = self._stream, None
+            try:
+                stream.stop_stream()
+            finally:
+                stream.close()
 
     def _open_stream(self, rate: int) -> pyaudio.Stream:
         blocks_per_second = self._config.sample_rate / self._config.vad_window_samples

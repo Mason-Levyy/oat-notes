@@ -16,6 +16,7 @@ from .cleanup import CleanupWorker, LineCleaner
 from .clock import SessionClock
 from .config import Config
 from .hotkeys import HotkeyListener
+from .log import error_kind
 from .output import (
     CHANNEL_LABELS,
     MeetingLog,
@@ -40,7 +41,14 @@ from .unknown_turns import UnknownTurn, backfill_score, remember
 
 log = logging.getLogger(__name__)
 
+NO_SYSTEM_AUDIO = "system audio is unavailable: recording the microphone only"
+STALLED_NOTE = "transcription stopped responding: the end of this meeting is missing"
+
 CLEAN_TURN_QUALITY = 1.0
+
+
+class MicrophoneError(OSError):
+    """The microphone would not open."""
 
 
 @dataclass(frozen=True)
@@ -86,6 +94,14 @@ class SessionEvents:
 NO_EVENTS = SessionEvents()
 
 
+def _attempt(step: Callable[[], object], what: str) -> None:
+    """One part of teardown failing must not stop the rest, or the save."""
+    try:
+        step()
+    except Exception as error:
+        log.error("%s failed: %s", what, error_kind(error))
+
+
 class Session:
     def __init__(
         self,
@@ -110,16 +126,30 @@ class Session:
         self.hotkey_bank = 0
 
         self._pa = pyaudio.PyAudio()
+        try:
+            self._open(transcriber)
+        except Exception:
+            _attempt(self._pa.terminate, "closing the audio host")
+            raise
+
+    def _open(self, transcriber: Transcriber) -> None:
+        config, options = self._config, self._options
         loopback_info = None
         if options.use_loopback:
             if options.loopback_index is not None:
-                loopback_info = self._pa.get_device_info_by_index(
-                    options.loopback_index
-                )
+                try:
+                    loopback_info = self._pa.get_device_info_by_index(
+                        options.loopback_index
+                    )
+                except Exception as error:
+                    log.warning("system audio device not found: %s", error_kind(error))
             else:
                 loopback_info = find_default_loopback(self._pa)
                 if loopback_info is None:
                     log.warning("no loopback device found — capturing mic only")
+        self.warning = (
+            NO_SYSTEM_AUDIO if options.use_loopback and loopback_info is None else None
+        )
         self.channels = (
             (Channel.MIC, Channel.LOOPBACK) if loopback_info else (Channel.MIC,)
         )
@@ -189,19 +219,25 @@ class Session:
             profile_learning_sink=self._handle_profile_learning,
         )
 
-        self.captures = [
-            AudioCapture(
-                self._pa, options.device_index, Channel.MIC, self.clock, config,
-                self._pipeline.frame_queue,
-            )
-        ]
-        if loopback_info is not None:
-            self.captures.append(
+        try:
+            self.captures = [
                 AudioCapture(
-                    self._pa, int(loopback_info["index"]), Channel.LOOPBACK,
-                    self.clock, config, self._pipeline.frame_queue,
+                    self._pa, options.device_index, Channel.MIC, self.clock, config,
+                    self._pipeline.frame_queue,
                 )
-            )
+            ]
+        except Exception as error:
+            raise MicrophoneError("the microphone did not open") from error
+        if loopback_info is not None:
+            try:
+                self.captures.append(
+                    AudioCapture(
+                        self._pa, int(loopback_info["index"]), Channel.LOOPBACK,
+                        self.clock, config, self._pipeline.frame_queue,
+                    )
+                )
+            except Exception as error:
+                self._lose_system_audio(error)
 
         self._hotkeys = None
         self._owns_hotkeys = False
@@ -221,8 +257,22 @@ class Session:
         if self._cleanup is not None:
             self._cleanup.start()
         self._pipeline.start()
-        for capture in self.captures:
-            capture.start()
+        for capture in list(self.captures):
+            try:
+                capture.start()
+            except Exception as error:
+                if capture.channel is Channel.MIC:
+                    raise MicrophoneError("the microphone did not start") from error
+                _attempt(capture.stop, "closing system audio")
+                self.captures.remove(capture)
+                self._lose_system_audio(error)
+
+    def _lose_system_audio(self, error: Exception) -> None:
+        log.warning("system audio did not open: %s", error_kind(error))
+        self.channels = (Channel.MIC,)
+        self._label_channels = False
+        self.log.drop_channel_labels()
+        self.warning = NO_SYSTEM_AUDIO
 
     def switch_speaker(self, index: int) -> None:
         """Select a person for either audio source and cut in-flight chunks."""
@@ -457,20 +507,26 @@ class Session:
             return
         self._stopped = True
         if self._hotkeys is not None:
-            self._hotkeys.unbind_speaker_switch()
+            _attempt(self._hotkeys.unbind_speaker_switch, "releasing hotkeys")
             if self._owns_hotkeys:
-                self._hotkeys.stop()
+                _attempt(self._hotkeys.stop, "releasing hotkeys")
         for capture in self.captures:
-            capture.stop()
-        self._pipeline.finish()
+            _attempt(capture.stop, "stopping audio capture")
+        if self._pipeline.finish():
+            _attempt(lambda: self.add_note(STALLED_NOTE), "noting the missing audio")
         if self._cleanup is not None:
-            self._cleanup.finish()
-        self._pa.terminate()
+            _attempt(self._cleanup.finish, "transcript cleanup")
+        _attempt(self._pa.terminate, "closing the audio host")
 
     def discard(self) -> None:
         """Drop the meeting without saving — remove its crash-safety journal
         so it isn't recovered on the next launch."""
         self.log.discard_journal()
+
+    def keep_journal(self) -> None:
+        """Stop writing without saving, leaving the crash-safety journal for
+        the next launch to recover."""
+        self.log.close_journal()
 
     def save(self, renames: dict[str, str] | None = None) -> Path | None:
         """Apply guest-name backfills and write the transcript file. A save
@@ -501,7 +557,7 @@ class Session:
             self.active[segment.channel] = segment.speaker_index
             self.current_speaker = segment.speaker_index
             self._current_speaker_channel = segment.channel
-            self._events.on_attribution(
+            self._show_attribution(
                 segment.speaker_index,
                 segment.channel,
                 "manual",
@@ -516,7 +572,7 @@ class Session:
             if self._current_speaker_channel == segment.channel:
                 self.current_speaker = None
                 self._current_speaker_channel = None
-            self._events.on_attribution(
+            self._show_attribution(
                 None, segment.channel, "unknown", segment.confidence
             )
         elif (
@@ -527,7 +583,7 @@ class Session:
             self.active[segment.channel] = segment.speaker_index
             self.current_speaker = segment.speaker_index
             self._current_speaker_channel = segment.channel
-            self._events.on_attribution(
+            self._show_attribution(
                 segment.speaker_index,
                 segment.channel,
                 segment.attribution or "manual",
@@ -551,6 +607,18 @@ class Session:
         else:
             label = ""
         self._events.on_segment(segment, label, latency, line_id)
+
+    def _show_attribution(
+        self,
+        index: int | None,
+        channel: Channel,
+        source: AttributionSource,
+        confidence: float | None,
+    ) -> None:
+        _attempt(
+            lambda: self._events.on_attribution(index, channel, source, confidence),
+            "showing the speaker",
+        )
 
     def _handle_tracking_attribution(
         self,

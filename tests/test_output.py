@@ -329,3 +329,35 @@ def test_a_relabelled_line_is_saved_under_the_new_speaker(tmp_path):
     path = log.save(tmp_path, datetime(2026, 7, 28, 9, 30), "standup")
 
     assert "Priya: the churn number" in path.read_text(encoding="utf-8")
+
+
+def test_two_meetings_with_one_name_in_one_minute_keep_both_transcripts(tmp_path):
+    started_at = datetime(2026, 7, 9, 14, 30)
+    saved = []
+    for text in ("first", "second"):
+        log = MeetingLog(
+            label_channels=False,
+            journal=TranscriptJournal(journal_path_for(tmp_path, started_at, "meeting")),
+        )
+        log.add(segment(text, 0.0))
+        saved.append(log.save(tmp_path, started_at, "meeting"))
+    assert [path.name for path in saved] == [
+        "meeting_2026-07-09_1430.txt",
+        "meeting_2026-07-09_1430_2.txt",
+    ]
+    assert "first" in saved[0].read_text(encoding="utf-8")
+    assert log.save(tmp_path, started_at, "meeting") == saved[1]
+
+
+def test_an_unsaved_journal_is_not_shared_with_a_new_meeting(tmp_path):
+    started_at = datetime(2026, 7, 9, 14, 30)
+    first = journal_path_for(tmp_path, started_at, "meeting")
+    TranscriptJournal(first).append("kept")
+    assert journal_path_for(tmp_path, started_at, "meeting") != first
+
+
+def test_a_very_long_meeting_name_can_still_be_saved(tmp_path):
+    log = MeetingLog(label_channels=False)
+    log.add(segment("hello", 0.0))
+    path = log.save(tmp_path, datetime(2026, 7, 9, 14, 30), "standup " * 60)
+    assert len(path.name) < 110

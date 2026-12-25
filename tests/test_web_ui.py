@@ -192,7 +192,7 @@ def test_shortcut_rows_collapse_to_a_single_line():
 
 def test_the_speaker_shortcut_is_locked_while_recording():
     assert "lockedWhileRecording: true" in HTML
-    assert "shortcut.lockedWhileRecording && state.recording" in HTML
+    assert "shortcut.lockedWhileRecording && (state.recording || state.saving)" in HTML
 
 
 def test_dictation_card_keeps_behaviour_and_vocabulary():
@@ -423,3 +423,20 @@ def test_relabelling_a_line_keeps_its_click_hint():
 def test_an_automatically_named_line_needs_no_new_browser_code():
     assert 'event.type === "line_update"' in HTML
     assert "div.innerHTML = lineHtml(event);" in HTML
+
+
+def test_a_saving_meeting_cannot_be_ended_twice():
+    assert "const saving = !!s.saving;" in HTML
+    assert 'saving ? "SAVING…"' in HTML
+    assert '$("stop-btn").disabled = saving;' in HTML
+
+
+def test_power_off_asks_first_while_a_meeting_is_unfinished():
+    assert "state.recording || state.saving || Array.isArray(state.pending_backfill)" in HTML
+    assert "if (unfinished && !window.confirm(" in HTML
+
+
+def test_the_recovery_notice_has_its_own_line_and_can_be_dismissed():
+    assert 'id="recovery"' in HTML
+    assert 'id="recovery-dismiss"' in HTML
+    assert 'renderRecovery(s.recovered || []);' in HTML

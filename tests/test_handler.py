@@ -5,6 +5,7 @@ import threading
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,3 +96,17 @@ def test_oversized_bodies_are_refused(server):
 def test_foreign_hosts_are_forbidden(server):
     status, _ = call(server, "/api/state", headers={"Host": "evil.example:80"})
     assert status == 403
+
+
+def test_an_unexpected_error_is_answered_without_logging_its_message(server, caplog):
+    def broken():
+        raise OSError("the spoken words")
+
+    Handler.state.speaker_store = SimpleNamespace(library=broken)
+    status, payload = call(server, "/api/library")
+    assert status == 500
+    assert "spoken" not in payload["error"]
+    status, payload = call(server, "/api/library/groups/delete", {"id": "a"})
+    assert status == 500
+    assert "OSError" in caplog.text
+    assert "spoken" not in caplog.text
