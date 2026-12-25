@@ -46,9 +46,10 @@ def _key(token: str) -> str:
 
 
 def _is_a_loop(keys: list[str], tokens: list[str], repeats: int) -> bool:
-    """People repeat themselves: one word needs four copies and two words
-    three. A phrase of three to five words needs three, or two when the first
-    copy is a finished sentence; six words or more twice is already a loop.
+    """People repeat themselves: one word needs four copies, and so do two
+    words unless each copy is a finished sentence, when three will do. A
+    phrase of three to five words needs three, or two when the first copy is
+    a finished sentence; six words or more twice is already a loop.
     A run made only of numbers never is, though "point", "double" and "triple"
     with no number among them are not one."""
     numeric = all(map(is_number, keys)) and not _NUMBER_MODIFIERS.issuperset(keys)
@@ -56,10 +57,10 @@ def _is_a_loop(keys: list[str], tokens: list[str], repeats: int) -> bool:
         return False
     if len(keys) >= 6:
         return True
+    finished = tokens[-1].rstrip("\"'”’)").endswith(_SENTENCE_ENDS)
     if len(keys) >= 3:
-        finished = tokens[-1].rstrip("\"'”’)").endswith(_SENTENCE_ENDS)
         return repeats >= 3 or finished
-    return repeats >= (4 if len(keys) == 1 else 3)
+    return repeats >= 4 or (len(keys) == 2 and repeats >= 3 and finished)
 
 
 def _is_an_oh_loop(keys: list[str], start: int, repeats: int) -> bool:

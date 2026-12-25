@@ -172,13 +172,43 @@ def test_post_phase_reads_email_from_an_inserted_mode():
 
 def test_levels_are_ignored_when_not_recording():
     overlay = Overlay()
+    overlay._render = lambda: None
     overlay._state = OverlayState(phase=hud.IDLE)
     overlay.post_level(0.9)
-    assert overlay._queue.empty()
+    overlay._drain()
+    assert overlay._state.level == 0.0
 
     overlay._state = OverlayState(phase=hud.LISTENING)
     overlay.post_level(0.9)
-    assert not overlay._queue.empty()
+    overlay._drain()
+    assert overlay._state.level == 0.9
+
+
+@pytest.mark.parametrize("phase", [hud.LATCHED, hud.TRANSCRIBING])
+def test_a_level_update_never_replaces_a_newer_phase(phase):
+    overlay = Overlay()
+    overlay._render = lambda: None
+    overlay._state = OverlayState(phase=hud.LISTENING)
+    overlay.post_phase(phase)
+    overlay.post_level(0.9)
+    overlay._drain()
+    assert overlay._state.phase == phase
+
+
+def test_loading_dismisses_itself():
+    assert hud.LOADING in hud._SELF_DISMISSING
+
+
+@pytest.mark.parametrize(
+    "reason", ["PARTIAL TEXT", "TIMED OUT", "AUDIO LOST", "MIC ERROR", "NOT PASTED"]
+)
+def test_a_short_error_reason_is_shown(reason):
+    overlay = Overlay()
+    overlay._render = lambda: None
+    overlay.post_phase(hud.ERROR, {"reason": reason})
+    overlay._drain()
+    assert phase_label(overlay._state) == reason
+    assert len(reason) <= hud.LABEL_BUDGET
 
 
 def test_work_area_is_sane():

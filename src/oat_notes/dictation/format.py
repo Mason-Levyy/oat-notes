@@ -16,20 +16,62 @@ from collections.abc import Sequence
 
 from ..llm import LlmEngine
 from ..log import error_kind
-from ..repetition import collapse_repeated_runs, is_number
+from ..repetition import is_number
+from .stitch import keeps_its_case
 
 log = logging.getLogger(__name__)
 
-_FILLERS = ("um", "uhm", "uh", "erm", "er", "ah", "hmm", "mm", "mhm")
+_FILLERS = ("um", "uhm", "uh", "erm", "hmm", "mhm")
+_FILLERS_THAT_ARE_ALSO_WORDS = ("er", "ah", "mm")
+_HESITATIONS_ANYWHERE = ("er", "ah")
+
+
+def _filler(words: Sequence[str]) -> str:
+    return r"(?<![\w-])(?!(?-i:[A-Z]{2}))(?:" + "|".join(words) + r")(?![\w-])"
+
+
 _FILLER_WITH_SURROUNDING_COMMAS = re.compile(
-    r"\s*,?\s*\b(?:" + "|".join(_FILLERS) + r")\b\s*,?\s*", re.IGNORECASE
+    r"(?<!\d)(?<!\d )[ \t]*,?[ \t]*" + _filler(_FILLERS) + r"[ \t]*,?[ \t]*",
+    re.IGNORECASE,
 )
-_WORDS_THAT_LEGITIMATELY_DOUBLE = {"had", "that", "is", "no", "very", "really"}
-_REPEAT_PATTERN = re.compile(r"\b(\w+)(\s+\1\b)+", re.IGNORECASE)
+_HESITATION_SET_OFF_BY_PUNCTUATION = re.compile(
+    r"(?:(?<![^,.!?;:\n])[ \t]*" + _filler(_HESITATIONS_ANYWHERE) + r"[ \t]*,"
+    r"|(?<![^.!?\n])[ \t]*" + _filler(("mm",)) + r"[ \t]*,"
+    r"|,[ \t]*" + _filler(_FILLERS_THAT_ARE_ALSO_WORDS) + r"(?=[ \t]*(?:[.!?;:\n]|$)))[ \t]*",
+    re.IGNORECASE | re.MULTILINE,
+)
+_WORDS_THAT_ARE_ONLY_STUTTERED = ("the", "a", "an", "i", "we", "to", "and", "of", "my", "but")
+_REPEAT_PATTERN = re.compile(
+    r"(?<![\w'-])(?!(?<=\w )(?-i:A a\b))(" + "|".join(_WORDS_THAT_ARE_ONLY_STUTTERED) + r")(?:[ \t]+\1(?![\w'-]))+",
+    re.IGNORECASE,
+)
+_LOOPED_PHRASE = re.compile(
+    r"(?<!\S)(\S+(?:[ \t]+\S+){2,59}?)(?:[ \t]+\1){2,}(?![\w'-])", re.IGNORECASE
+)
+_LOOPED_WORD_OR_PAIR = re.compile(
+    r"(?<!\S)(\S+(?:[ \t]+\S+)?)(?:[ \t]+\1){3,}(?![\w'-])", re.IGNORECASE
+)
+
+_WORDS_THAT_MAKE_NEW_LINE_A_NOUN = (
+    "a", "an", "the", "new", "each", "every", "this", "that", "another", "any",
+    "our", "your", "my", "his", "her", "their", "its", "no", "whole",
+)
+
+
+def _line_command(noun: str) -> re.Pattern:
+    """Matches the spoken command, but not "the new line of products"."""
+    after_determiner = "".join(
+        rf"(?<!\b{word} )" for word in _WORDS_THAT_MAKE_NEW_LINE_A_NOUN
+    )
+    return re.compile(
+        rf"[ \t]*(?<!\w){after_determiner}new\s+{noun}(?!\w)(?!\s+(?:of|items?)\b)[.,]?[ \t]*",
+        re.IGNORECASE,
+    )
+
 
 _LINE_COMMANDS = (
-    (re.compile(r"\s*(?<!\w)new\s+paragraph(?!\w)[.,]?\s*", re.IGNORECASE), "\n\n"),
-    (re.compile(r"\s*(?<!\w)new\s+line(?!\w)[.,]?\s*", re.IGNORECASE), "\n"),
+    (_line_command("paragraph"), "\n\n"),
+    (_line_command("line"), "\n"),
 )
 _SPOKEN_PUNCTUATION = (
     (re.compile(r"\s*(?<!\w)question\s+mark(?!\w)", re.IGNORECASE), "?"),
@@ -45,11 +87,11 @@ _SPOKEN_PUNCTUATION = (
     (re.compile(r"(?<!\w)open\s+(?:paren|parenthesis|bracket)(?!\w)\s*", re.IGNORECASE), "("),
     (re.compile(r"\s*(?<!\w)(?:dash|hyphen)(?!\w)\s*", re.IGNORECASE), "-"),
 )
-_SPACE_BEFORE_PUNCTUATION = re.compile(r"\s+([,.;:!?)])")
+_SPACE_BEFORE_PUNCTUATION = re.compile(r"\s+([,;:!?)]|\.(?![A-Za-z0-9]))")
 _COMMA_AFTER_PUNCTUATION = re.compile(r"([,.;:!?])\s*,")
-_COMMA_BEFORE_STOP = re.compile(r",\s*([.!?])")
-_DOUBLE_STOP = re.compile(r"(?<!\.)\.\s*\.(?!\.)")
-_SENTENCE_START = re.compile(r"(^|\n\n)([a-z])")
+_COMMA_BEFORE_STOP = re.compile(r",\s*([.!?])(?![A-Za-z0-9])")
+_DOUBLE_STOP = re.compile(r"(?<!\.)\.\s*\.(?![.A-Za-z0-9])")
+_SENTENCE_START = re.compile(r"(^|\n\n)([a-z]\S*)")
 _MIN_WORDS_FOR_FULL_STOP = 3
 
 
@@ -65,11 +107,18 @@ def _end_paragraphs(text: str) -> str:
     return "\n\n".join(paragraphs)
 
 
-def _collapse_repeats(match: re.Match) -> str:
-    word = match.group(1)
-    if word.lower() in _WORDS_THAT_LEGITIMATELY_DOUBLE or is_number(word):
-        return match.group(0)
-    return word
+def _collapse_loop(match: re.Match) -> str:
+    """Digits and number words repeat in real phone numbers and codes."""
+    words = [word.strip(".,!?;:") for word in match.group(1).split()]
+    return match.group(0) if all(map(is_number, words)) else match.group(1)
+
+
+def _capitalise(match: re.Match, written_forms: Sequence[str]) -> str:
+    """Leaves iPhone, addresses and the user's own spellings as they are."""
+    lead, word = match.group(1), match.group(2)
+    if not keeps_its_case(match.string[match.start(2) :], written_forms):
+        word = word[0].upper() + word[1:]
+    return lead + word
 
 
 def vocabulary_hotwords(vocabulary: Sequence[tuple[str, str]]) -> str | None:
@@ -113,9 +162,13 @@ def apply_rules(
     if not cleaned:
         return ""
 
-    cleaned = _FILLER_WITH_SURROUNDING_COMMAS.sub(" ", cleaned)
-    cleaned = _REPEAT_PATTERN.sub(_collapse_repeats, cleaned)
-    cleaned = collapse_repeated_runs(cleaned)
+    cleaned = _HESITATION_SET_OFF_BY_PUNCTUATION.sub(" ", cleaned)
+    cleaned = _FILLER_WITH_SURROUNDING_COMMAS.sub(" ", cleaned).strip()
+    if not any(char.isalnum() for char in cleaned):
+        return ""
+    cleaned = _REPEAT_PATTERN.sub(r"\1", cleaned)
+    cleaned = _LOOPED_PHRASE.sub(_collapse_loop, cleaned)
+    cleaned = _LOOPED_WORD_OR_PAIR.sub(_collapse_loop, cleaned)
     for pattern, replacement in _LINE_COMMANDS:
         cleaned = pattern.sub(replacement, cleaned)
     if spoken_punctuation:
@@ -130,11 +183,13 @@ def apply_rules(
     cleaned = _COMMA_BEFORE_STOP.sub(r"\1", cleaned)
     cleaned = _DOUBLE_STOP.sub(".", cleaned)
     cleaned = _end_paragraphs(cleaned.strip())
-    return _SENTENCE_START.sub(lambda match: match.group(1) + match.group(2).upper(), cleaned)
+    written_forms = [written.strip() for _, written in vocabulary if written.strip()]
+    return _SENTENCE_START.sub(lambda match: _capitalise(match, written_forms), cleaned)
 
 
 _EXPLICIT_EMAIL = re.compile(
-    r"(?<!\w)(?:write|send|draft|compose)\s+(?:me\s+)?an?\s+email(?!\w)", re.IGNORECASE
+    r"^\W*(?:please\s+)?(?:write|send|draft|compose)\s+(?:me\s+)?an?\s+email(?!\w)",
+    re.IGNORECASE,
 )
 _GREETING_ADDRESSEE_AND_COMMA = re.compile(
     r"^\s*(?:hey|hi|hello|dear|good\s+(?:morning|afternoon|evening))"
@@ -145,6 +200,7 @@ _CLOSINGS = (
     "thanks", "thank you", "best", "regards", "cheers", "let me know",
     "looking forward", "talk soon", "speak soon", "appreciate it",
 )
+_CLOSING = re.compile(r"(?<!\w)(?:" + "|".join(_CLOSINGS) + r")(?!\w)")
 _SECOND_PERSON = re.compile(r"(?<!\w)(?:you|your|you're|yours)(?!\w)", re.IGNORECASE)
 
 EMAIL_SCORE_HIGH = 0.8
@@ -171,9 +227,9 @@ def email_score(text: str) -> float:
     if _GREETING_ADDRESSEE_AND_COMMA.search(stripped):
         score += 0.45
     tail = " ".join(words[-12:]).lower()
-    if any(closing in tail for closing in _CLOSINGS):
+    if _CLOSING.search(tail):
         score += 0.3
-    elif any(closing in stripped.lower() for closing in _CLOSINGS):
+    elif _CLOSING.search(stripped.lower()):
         score += 0.15
     if len(words) >= 25:
         score += 0.15
@@ -207,7 +263,8 @@ def detect_email(text: str, engine: LlmEngine | None = None) -> bool:
 
 _PLACEHOLDER = re.compile(r"\[[^\]\n]{1,40}\]|<[a-z ]{1,30}>", re.IGNORECASE)
 _PREAMBLE = re.compile(
-    r"^(?:sure|certainly|of course|here(?:'s| is)|okay|ok)\b[^\n:]{0,60}:\s*\n?",
+    r"^(?:sure|certainly|of course|here(?:'s| is)|okay|ok)\b[^\n:]{0,60}?"
+    r"\b(?:e-?mail|message|draft|version|rewrite|formatted|text)\b[^\n:]{0,30}:\s*\n?",
     re.IGNORECASE,
 )
 _SUBJECT_LINE = re.compile(
@@ -235,6 +292,10 @@ def build_email_prompt(text: str) -> str:
     return f"{closing}\n\nDictated text:\n{text.strip()}"
 
 
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"[\w']+", text.lower()))
+
+
 def postprocess_email(output: str, original: str) -> str | None:
     """Guardrails for the email pass.
 
@@ -246,7 +307,10 @@ def postprocess_email(output: str, original: str) -> str | None:
     The subject line is stripped rather than merely forbidden in the prompt,
     because a 1.5B model writes one anyway often enough to matter.
     """
-    cleaned = _PREAMBLE.sub("", output.strip()).strip()
+    cleaned = output.strip()
+    preamble = _PREAMBLE.match(cleaned)
+    if preamble and _words(preamble.group()) not in _words(original):
+        cleaned = cleaned[preamble.end() :].strip()
     cleaned = _SUBJECT_LINE.sub("", cleaned, count=1).strip()
     if cleaned.startswith('"') and cleaned.endswith('"') and len(cleaned) > 1:
         cleaned = cleaned[1:-1].strip()

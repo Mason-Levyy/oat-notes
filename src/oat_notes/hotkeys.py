@@ -239,9 +239,21 @@ class HotkeyListener:
                 continue
             if self._held != binding.chord.modifiers:
                 continue
-            binding.armed_at = time.perf_counter()
+            binding.armed_at = self._supersede_subsets(binding, time.perf_counter())
             binding.cancelled = False
             self._safely(binding.on_press)
+
+    def _supersede_subsets(self, wider: _Binding, now: float) -> float:
+        """Ctrl+Win arms on the way to Ctrl+Win+Shift. It gets no release of
+        its own, and the wider chord is timed from when it armed."""
+        armed_at = now
+        for binding in self._snapshot():
+            if binding.armed_at is None or binding.cancelled:
+                continue
+            if binding.chord.modifiers < wider.chord.modifiers:
+                armed_at = min(armed_at, binding.armed_at)
+                binding.armed_at = None
+        return armed_at
 
     def _cancel_armed(self) -> None:
         for binding in self._snapshot():

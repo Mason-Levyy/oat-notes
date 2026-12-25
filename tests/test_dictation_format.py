@@ -361,3 +361,124 @@ def test_a_correct_transcript_is_not_expanded_a_second_time():
 def test_repeated_digits_survive_dictation_cleanup():
     assert apply_rules("my pin is 0 0 0 7") == "My pin is 0 0 0 7"
     assert apply_rules("dial five five five") == "Dial five five five"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The new line of products launches Friday.",
+        "Add a new line item to the budget.",
+        "Each new paragraph starts with an indent.",
+        "Take him to the ER now.",
+        "The part is 5 mm wide.",
+        "I met him in Ah Kim's shop.",
+        "Uh-huh, that works.",
+        "Uh-oh, the server is down.",
+        "She gave her her keys.",
+        "The problem was was the cable.",
+        "I will will the estate to him.",
+        "My number is five five five one two one two.",
+        "The code is 5 5 5 1 2.",
+        "The code is one one one one.",
+        "Call 415 555 555 5555.",
+        "The sum is 1 000 000 000.",
+        "I visited Walla Walla last year.",
+        "We saw Duran Duran in New York, New York.",
+        "Bye bye.",
+        "Go go go!",
+        "It was so so good.",
+        "I'm very very very happy.",
+        "The ratio is 3 to 1, 3 to 1.",
+        "Thank you, thank you, thank you.",
+        "Use .NET for this.",
+        "Open the .env file.",
+        "It costs .5 dollars.",
+        "We are done. .env is next.",
+        "iPhone sales are up.",
+        "bob@example.com is my address.",
+    ],
+)
+def test_correct_words_are_not_rewritten(text):
+    assert apply_rules(text) == text
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("The ER was full, er, packed.", "The ER was full, packed."),
+        ("Mm, sounds good.", "Sounds good."),
+        ("So we left, um, and then, uh, came back.", "So we left and then came back."),
+        ("To to be honest, we we are done.", "To be honest, we are done."),
+        ("go go go go!", "Go!"),
+        ("Hi Sarah, new line. Thanks.", "Hi Sarah,\nThanks."),
+        ("That is all. New paragraph. Next point", "That is all.\n\nNext point"),
+    ],
+)
+def test_hesitations_stutters_and_commands_are_still_cleaned(raw, expected):
+    assert apply_rules(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "vocabulary, raw",
+    [
+        ((("oat", "Oat Notes"),), "Oat Notes is open"),
+        ((("notes", "Oat Notes"),), "Oat Notes is open"),
+        ((("iphone", "iPhone"),), "iPhone is here"),
+    ],
+)
+def test_vocabulary_is_not_applied_to_its_own_written_form(vocabulary, raw):
+    assert apply_rules(raw, vocabulary) == raw
+
+
+def test_a_vocabulary_spelling_keeps_its_lowercase_start():
+    assert apply_rules("npm install fails", (("npm", "npm"),)) == "npm install fails"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Don't send an email to the client until legal signs off.",
+        "I need to write an email later about the budget.",
+        "Remind me to send an email to Bob.",
+        "How do I draft an email in Outlook?",
+    ],
+)
+def test_mentioning_an_email_is_not_asking_for_one(text):
+    assert email_score(text) <= EMAIL_SCORE_LOW
+
+
+def test_closings_match_whole_words_only():
+    assert email_score("Hi Bob, the bestseller list is out") == email_score(
+        "Hi Bob, the list is out"
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Here is what I need from you:\nThe signed contract by Friday.",
+        "Here is the plan:\nWe ship Monday and review on Friday.",
+    ],
+)
+def test_a_first_line_that_was_dictated_is_not_taken_for_a_preamble(body):
+    assert postprocess_email(body, body.replace("\n", " ")) == body
+
+
+@pytest.mark.parametrize("raw", ["Um.", "Hmm, um.", "Uh...", "."])
+def test_a_dictation_of_only_hesitation_is_empty(raw):
+    assert apply_rules(raw) == ""
+
+
+def test_a_short_vocabulary_spelling_only_matches_a_whole_word():
+    vocabulary = (("go lang", "go"),)
+    assert apply_rules("good morning team", vocabulary) == "Good morning team"
+    assert apply_rules("go is fine", vocabulary) == "go is fine"
+
+
+def test_millimetres_in_a_list_of_units_are_kept():
+    assert apply_rules("We use cm, mm, and m.") == "We use cm, mm, and m."
+
+
+def test_a_letter_used_as_a_name_is_not_a_stutter():
+    assert apply_rules("We raised a Series A a year ago.") == "We raised a Series A a year ago."
+    assert apply_rules("It was a a year ago.") == "It was a year ago."

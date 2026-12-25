@@ -100,6 +100,7 @@ class AppState:
         self.model_load_seconds: float | None = None
         self.hub = hub or EventHub()
         self.lock = threading.Lock()
+        self._model_lock = threading.Lock()
         self.session: Session | None = None
         self.save_done = threading.Event()
         self.save_done.set()
@@ -250,18 +251,31 @@ class AppState:
         if self.dictation is not None:
             self.dictation.rebind(dictation_options(self.settings))
 
-    def model_ready(self, transcriber: Transcriber, elapsed: float) -> None:
-        with self.lock:
-            self.transcriber = transcriber
-            self.model_status = "ready"
-            self.model_error = None
-            self.model_load_seconds = elapsed
-        if self.dictation is not None:
-            self.dictation.set_transcriber(transcriber)
+    def _is_superseded(self, model_name: str | None) -> bool:
+        """A slow load must not replace a model chosen after it started."""
+        return model_name is not None and model_name != self.config.model_name
+
+    def model_ready(
+        self, transcriber: Transcriber, elapsed: float, model_name: str | None = None
+    ) -> None:
+        with self._model_lock:
+            with self.lock:
+                if self._is_superseded(model_name):
+                    return
+                self.transcriber = transcriber
+                self.model_status = "ready"
+                self.model_error = None
+                self.model_load_seconds = elapsed
+            if self.dictation is not None:
+                self.dictation.set_transcriber(transcriber)
         self.publish_status()
 
-    def model_failed(self, error: Exception, elapsed: float) -> None:
+    def model_failed(
+        self, error: Exception, elapsed: float, model_name: str | None = None
+    ) -> None:
         with self.lock:
+            if self._is_superseded(model_name) or self.model_status == "ready":
+                return
             self.transcriber = None
             self.model_status = "error"
             self.model_error = f"{type(error).__name__}: {error}"

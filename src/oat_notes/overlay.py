@@ -16,7 +16,7 @@ import logging
 import queue
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .dictation.phases import (
     CANCELLED,
@@ -39,8 +39,9 @@ PAPER = "#EDE8DD"
 TRANSPARENT = "#FF00FF"
 
 _VISIBLE = {LISTENING, LATCHED, TRANSCRIBING, FORMATTING, INSERTED, ERROR, LOADING}
-_SELF_DISMISSING = {INSERTED, CANCELLED, ERROR}
+_SELF_DISMISSING = {INSERTED, CANCELLED, ERROR, LOADING}
 _DISMISS_AFTER_MS = 1100
+_DISMISS_ERROR_AFTER_MS = 2500
 
 _PIXEL = 3
 _WIDTH = 174
@@ -206,6 +207,7 @@ class Overlay:
     def __init__(self, on_quit=None, on_open_ui=None) -> None:
         self._queue: queue.Queue[OverlayState] = queue.Queue(maxsize=64)
         self._state = OverlayState()
+        self._level: float | None = None
         self._on_quit = on_quit
         self._on_open_ui = on_open_ui
         self._root = None
@@ -228,16 +230,14 @@ class Overlay:
                 phase=phase,
                 level=self._state.level,
                 email=bool(details.get("email") or details.get("mode") == "email"),
+                label=details.get("reason", "") if phase == ERROR else "",
             )
         )
 
     def post_level(self, level: float) -> None:
-        if self._state.phase in (LISTENING, LATCHED):
-            self.post(
-                OverlayState(
-                    phase=self._state.phase, level=level, email=self._state.email
-                )
-            )
+        """Kept apart from the phase queue: a level built from the phase on
+        screen would overwrite a newer one still waiting to be drawn."""
+        self._level = level
 
     def run(self, should_stop: threading.Event, poll_ms: int = 100) -> None:
         """Owns the Tk main loop until ``should_stop`` is set."""
@@ -322,9 +322,13 @@ class Overlay:
                 latest = self._queue.get_nowait()
             except queue.Empty:
                 break
-        if latest is None:
+        level, self._level = self._level, None
+        if latest is not None:
+            self._state = latest
+        if level is not None and self._state.phase in (LISTENING, LATCHED):
+            self._state = replace(self._state, level=level)
+        elif latest is None:
             return
-        self._state = latest
         self._render()
 
     def _render(self) -> None:
@@ -356,7 +360,10 @@ class Overlay:
     def _schedule_hide(self) -> None:
         if self._hide_job is not None:
             self._root.after_cancel(self._hide_job)
-        self._hide_job = self._root.after(_DISMISS_AFTER_MS, self._hide)
+        delay = (
+            _DISMISS_ERROR_AFTER_MS if self._state.phase == ERROR else _DISMISS_AFTER_MS
+        )
+        self._hide_job = self._root.after(delay, self._hide)
 
     def _draw(self) -> None:
         canvas = self._canvas

@@ -52,11 +52,11 @@ def load_transcriber(state: AppState, config: Config) -> None:
     except Exception as error:
         elapsed = time.perf_counter() - started
         log.error("model initialization failed after %.1fs: %s", elapsed, error)
-        state.model_failed(error, elapsed)
+        state.model_failed(error, elapsed, config.model_name)
     else:
         elapsed = time.perf_counter() - started
         print(f"Transcription model ready in {elapsed:.1f}s", flush=True)
-        state.model_ready(transcriber, elapsed)
+        state.model_ready(transcriber, elapsed, config.model_name)
 
 
 def _load_speaker_model(state: AppState) -> None:

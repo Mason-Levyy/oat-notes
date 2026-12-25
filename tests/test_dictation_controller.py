@@ -1,5 +1,9 @@
+import threading
+import time
+
 import pytest
 
+from fake_win32 import FakeWin32
 from oat_notes import inject
 from oat_notes.config import Config
 from oat_notes.dictation import controller as dictation
@@ -11,6 +15,15 @@ from oat_notes.dictation.controller import (
 from oat_notes.hotkeys import HotkeyListener
 
 CONFIG = Config()
+
+
+class FakeUtterance:
+    def __init__(self, text, problem=None):
+        self.text = text
+        self.problem = problem
+
+    def finish(self):
+        return self.text
 
 
 class FakeRecorder:
@@ -29,9 +42,9 @@ class FakeRecorder:
         self.started += 1
         self.running = True
 
-    def stop(self):
+    def release(self):
         self.running = False
-        return self.text
+        return FakeUtterance(self.text)
 
     def cancel(self):
         self.cancelled += 1
@@ -318,6 +331,7 @@ def test_the_recorder_is_built_with_the_vocabulary_as_hotwords(monkeypatch):
 
     monkeypatch.setattr(dictation, "UtteranceRecorder", RecordingRecorder)
     controller, _ = make_controller(vocabulary=(("oat notes", "Oat Notes"),))
+    controller._recorder = None
     controller.set_transcriber(object())
     assert built["hotwords"] == "Oat Notes"
 
@@ -510,3 +524,385 @@ def test_a_failed_rescan_reports_the_error_and_returns_false():
     controller, phases = make_controller(BrokenHost())
     assert controller.rescan_audio_devices() is False
     assert names(phases) == ["error"]
+
+
+class SlowUtterance(FakeUtterance):
+    """Holds the processing thread until the test lets it go."""
+
+    def __init__(self, text, problem=None):
+        super().__init__(text, problem)
+        self.go = threading.Event()
+
+    def finish(self):
+        assert self.go.wait(5.0)
+        return self.text
+
+
+class QueueRecorder(FakeRecorder):
+    def __init__(self, *utterances):
+        super().__init__()
+        self.utterances = list(utterances)
+        self.started_twice = threading.Event()
+
+    def start(self):
+        super().start()
+        if self.started == 2:
+            self.started_twice.set()
+
+    def release(self):
+        self.running = False
+        return self.utterances.pop(0)
+
+
+def settle(condition):
+    deadline = time.monotonic() + 5.0
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+
+
+def press_and_release(controller, hwnd):
+    controller._post(dictation._ARM, hwnd=hwnd)
+    controller._post(dictation._RELEASE, held_seconds=2.0)
+
+
+@pytest.fixture
+def threaded(injected):
+    first, second = SlowUtterance("first one"), SlowUtterance("second one")
+    recorder = QueueRecorder(first, second)
+    controller, phases = make_controller(recorder)
+    controller.start()
+    yield controller, recorder, phases, first, second
+    first.go.set()
+    second.go.set()
+    controller.stop()
+
+
+def test_a_press_during_processing_records_at_once(threaded):
+    controller, recorder, phases, *_ = threaded
+    press_and_release(controller, 1)
+    controller._post(dictation._ARM, hwnd=2)
+    assert recorder.started_twice.wait(2.0)
+    settle(lambda: names(phases)[-1] == dictation.LISTENING)
+
+
+def test_text_is_inserted_in_the_order_it_was_spoken(threaded, injected):
+    controller, _, _, first, second = threaded
+    press_and_release(controller, 1)
+    press_and_release(controller, 2)
+    second.go.set()
+    time.sleep(0.05)
+    assert injected == []
+    first.go.set()
+    settle(lambda: len(injected) == 2)
+    assert [(text, kwargs["hwnd"]) for text, kwargs in injected] == [
+        ("First one", 1), ("Second one", 2)
+    ]
+
+
+def latch_a_second(controller, recorder, phases):
+    """A second recording, hands-free, so no key is held."""
+    controller._post(dictation._ARM, hwnd=2)
+    assert recorder.started_twice.wait(2.0)
+    recorder.speech_seconds = 0.0
+    controller._post(dictation._RELEASE, held_seconds=0.1)
+    settle(lambda: names(phases)[-1] == dictation.LATCHED)
+
+
+def test_an_older_dictation_does_not_take_over_the_hud(threaded, injected):
+    controller, recorder, phases, first, _ = threaded
+    press_and_release(controller, 1)
+    latch_a_second(controller, recorder, phases)
+    first.go.set()
+    settle(lambda: len(injected) == 1 and not controller._jobs)
+    assert names(phases)[-1] == dictation.LATCHED
+
+
+@pytest.mark.parametrize("end", ["release", "latch", "cancel", "escape"])
+def test_nothing_is_pasted_while_the_next_chord_is_held(threaded, injected, end):
+    controller, recorder, _, first, second = threaded
+    press_and_release(controller, 1)
+    controller._post(dictation._ARM, hwnd=2)
+    assert recorder.started_twice.wait(2.0)
+    first.go.set()
+    second.go.set()
+    settle(controller.history)
+    time.sleep(0.05)
+    assert injected == []
+    if end == "latch":
+        recorder.speech_seconds = 0.0
+        controller._post(dictation._RELEASE, held_seconds=0.1)
+    elif end == "release":
+        controller._post(dictation._RELEASE, held_seconds=2.0)
+    elif end == "cancel":
+        controller._post(dictation._CANCEL)
+    else:
+        controller._cancel_if_active()
+    settle(lambda: injected)
+    assert injected[0][0] == "First one"
+
+
+def test_escape_just_as_recording_stops_still_cancels(injected):
+    utterance = SlowUtterance("first one")
+    phases = []
+
+    def on_phase(phase, details):
+        phases.append(phase)
+        if phase == dictation.TRANSCRIBING and len(phases) == 2:
+            controller._cancel_if_active()
+
+    controller = DictationController(CONFIG, on_phase=on_phase)
+    controller._recorder = QueueRecorder(utterance)
+    controller.start()
+    try:
+        press_and_release(controller, 1)
+        settle(lambda: dictation.CANCELLED in phases)
+    finally:
+        utterance.go.set()
+        controller.stop()
+    assert injected == []
+
+
+def test_quitting_is_bounded_when_everything_is_slow(
+    threaded, injected, monkeypatch
+):
+    controller, recorder, _, _, _ = threaded
+    monkeypatch.setattr(dictation, "_SHUTDOWN_WAIT_SECONDS", 0.3)
+    unstuck = threading.Event()
+    recorder.close = lambda: unstuck.wait(30.0)
+    press_and_release(controller, 1)
+    settle(lambda: controller._jobs)
+    stopping = threading.Thread(target=controller.stop, daemon=True)
+    stopping.start()
+    stopping.join(5.0)
+    returned = not stopping.is_alive()
+    unstuck.set()
+    stopping.join(5.0)
+    assert returned
+
+
+@pytest.mark.parametrize(
+    "plain, email, presses, is_email",
+    [
+        (("ctrl", "shift", "win"), ("ctrl", "win"), (True, False), False),
+        (("ctrl", "win"), ("ctrl", "shift", "win"), (False, True), True),
+    ],
+)
+def test_the_wider_chord_decides_the_mode(injected, plain, email, presses, is_email):
+    seen = []
+    recorder = FakeRecorder()
+    controller = DictationController(
+        CONFIG,
+        options=DictationOptions(modifiers=plain, email_modifiers=email),
+        format_text=lambda text, mail: (seen.append(mail) or text, "text"),
+    )
+    controller._recorder = recorder
+    for force_email in presses:
+        arm(controller, force_email=force_email)
+    release(controller)
+    assert seen == [is_email]
+    recorder.speech_seconds = 0.0
+    arm(controller)
+    release(controller, held_seconds=0.1)
+    for force_email in presses:
+        arm(controller, force_email=force_email)
+    assert recorder.started == 2
+    assert recorder.running is False
+
+
+def test_a_failure_while_recording_is_reported_afterwards(threaded, injected):
+    controller, recorder, phases, first, second = threaded
+    first.problem = "transcription"
+    second.go.set()
+    press_and_release(controller, 1)
+    latch_a_second(controller, recorder, phases)
+    first.go.set()
+    settle(lambda: not controller._jobs)
+    controller._post(dictation._ARM, hwnd=2)
+    settle(lambda: len(injected) == 2 and not controller._jobs)
+    assert names(phases)[-1] == dictation.ERROR
+
+
+def test_escape_during_processing_cancels_the_insert(threaded, injected):
+    controller, _, phases, first, _ = threaded
+    press_and_release(controller, 1)
+    settle(lambda: controller._jobs)
+    controller._cancel_if_active()
+    settle(lambda: names(phases)[-1] == dictation.CANCELLED)
+    first.go.set()
+    settle(lambda: not controller._jobs)
+    assert injected == []
+    assert names(phases)[-1] == dictation.CANCELLED
+    assert [entry["text"] for entry in controller.history()] == ["First one"]
+
+
+def test_escape_while_recording_leaves_the_earlier_dictation_alone(threaded, injected):
+    controller, recorder, _, first, _ = threaded
+    press_and_release(controller, 1)
+    controller._post(dictation._ARM, hwnd=2)
+    assert recorder.started_twice.wait(2.0)
+    controller._cancel_if_active()
+    settle(lambda: recorder.cancelled == 1)
+    first.go.set()
+    settle(lambda: len(injected) == 1)
+
+
+def test_quitting_finishes_what_was_already_released(threaded, injected):
+    controller, _, _, first, _ = threaded
+    press_and_release(controller, 1)
+    threading.Timer(0.05, first.go.set).start()
+    controller.stop()
+    assert [text for text, _ in injected] == ["First one"]
+
+
+def test_nothing_is_pasted_after_a_shutdown_that_timed_out(
+    threaded, injected, monkeypatch
+):
+    controller, _, _, first, _ = threaded
+    monkeypatch.setattr(dictation, "_SHUTDOWN_WAIT_SECONDS", 0.05)
+    press_and_release(controller, 1)
+    settle(lambda: controller._jobs)
+    controller.stop()
+    first.go.set()
+    settle(lambda: not controller._jobs)
+    assert injected == []
+
+
+@pytest.mark.parametrize(
+    "problem, reason",
+    [("transcription", "PARTIAL TEXT"), ("timeout", "TIMED OUT"), ("dropped", "AUDIO LOST")],
+)
+def test_text_with_a_hole_is_reported_as_an_error(injected, problem, reason):
+    recorder = QueueRecorder(FakeUtterance("we booked and", problem))
+    controller, phases = make_controller(recorder)
+    arm(controller)
+    release(controller)
+    assert [text for text, _ in injected] == ["We booked and"]
+    assert phases[-1][0] == dictation.ERROR
+    assert phases[-1][1]["reason"] == reason
+    assert dictation.INSERTED not in names(phases)
+
+
+def test_losing_every_chunk_is_reported_not_silent(injected):
+    controller, phases = make_controller(
+        QueueRecorder(FakeUtterance("", "transcription"))
+    )
+    arm(controller)
+    release(controller)
+    assert injected == []
+    assert names(phases)[-1] == dictation.ERROR
+
+
+def test_email_shift_pressed_after_the_chord_upgrades_the_recording(injected):
+    seen = []
+    controller = DictationController(
+        CONFIG, format_text=lambda text, email: (seen.append(email) or text, "text")
+    )
+    controller._recorder = FakeRecorder()
+    arm(controller)
+    arm(controller, force_email=True)
+    release(controller)
+    assert seen == [True]
+
+
+def test_stopping_a_latched_recording_with_the_email_chord_does_not_restart(injected):
+    recorder = FakeRecorder()
+    recorder.speech_seconds = 0.0
+    controller, _ = make_controller(recorder)
+    arm(controller)
+    release(controller, held_seconds=0.1)
+    arm(controller)
+    arm(controller, force_email=True)
+    release(controller, held_seconds=0.1)
+    assert recorder.started == 1
+    assert recorder.running is False
+
+
+def test_saving_settings_that_keep_the_chords_leaves_a_recording_alone(injected):
+    recorder = FakeRecorder()
+    controller, _ = make_controller(recorder)
+    arm(controller)
+    controller.rebind(DictationOptions(spoken_punctuation=True))
+    assert controller._commands.empty()
+    release(controller)
+    assert len(injected) == 1
+
+
+def test_a_new_model_is_handed_to_the_existing_recorder(injected):
+    recorder = FakeRecorder()
+    controller, phases = make_controller(recorder)
+    arm(controller)
+    model = object()
+    controller.set_transcriber(model)
+    assert controller._recorder is recorder
+    assert recorder.transcriber is model
+    assert names(phases) == [dictation.LISTENING]
+
+
+def test_replay_pressed_while_processing_repeats_what_was_there_then(
+    threaded, injected
+):
+    controller, _, _, first, _ = threaded
+    controller.last_text = "Older"
+    press_and_release(controller, 1)
+    controller._post(dictation._REPLAY, hwnd=3)
+    settle(lambda: len(controller._jobs) == 2)
+    first.go.set()
+    settle(lambda: len(injected) == 2)
+    assert [text for text, _ in injected] == ["First one", "Older"]
+
+
+def test_a_deferred_failure_says_it_was_the_earlier_one(threaded, injected):
+    controller, recorder, phases, first, second = threaded
+    first.problem = "transcription"
+    second.go.set()
+    press_and_release(controller, 1)
+    latch_a_second(controller, recorder, phases)
+    first.go.set()
+    settle(lambda: not controller._jobs)
+    controller._post(dictation._ARM, hwnd=2)
+    settle(lambda: len(injected) == 2 and not controller._jobs)
+    assert phases[-1][1]["reason"] == "EARLIER ERROR"
+    assert phases[-1][1]["error"].startswith("an earlier dictation: ")
+
+
+def test_quitting_leaves_the_clipboard_restore_to_the_shutdown(threaded):
+    controller, *_ = threaded
+    restored = threading.Event()
+    timer = threading.Timer(1.0, restored.set)
+    timer.name = "clipboard-restore"
+    timer.daemon = True
+    timer.start()
+    controller.stop()
+    assert not restored.is_set()
+    timer.cancel()
+
+
+@pytest.mark.parametrize("second", [dictation._ARM, dictation._REPLAY])
+def test_escape_stops_text_still_waiting_for_the_previous_paste(monkeypatch, second):
+    win32 = FakeWin32().install(monkeypatch)
+    waiting, go = threading.Event(), threading.Event()
+
+    def wait_for_the_target(seconds):
+        waiting.set()
+        assert go.wait(5.0)
+        win32.clock.now += seconds
+
+    monkeypatch.setattr(win32.clock, "sleep", wait_for_the_target)
+    controller, _ = make_controller()
+    controller.start()
+    try:
+        press_and_release(controller, win32.foreground)
+        settle(lambda: len(win32.pasted) == 1 and not controller._jobs)
+        if second == dictation._ARM:
+            press_and_release(controller, win32.foreground)
+        else:
+            controller._post(dictation._REPLAY, hwnd=win32.foreground)
+        assert waiting.wait(5.0)
+        controller._cancel_if_active()
+        settle(controller._commands.empty)
+        time.sleep(0.05)
+    finally:
+        go.set()
+        controller.stop()
+    assert win32.pasted == ["Hello world"]

@@ -1,10 +1,12 @@
 import threading
 import types
+from typing import ClassVar
 
 import numpy as np
 import pytest
 
 from oat_notes.config import Config
+from oat_notes.dictation import recorder as recording
 from oat_notes.dictation.recorder import UtteranceRecorder
 from oat_notes.transcriber import NO_HINTS, OpenVinoTranscriber, Transcriber
 from oat_notes.types import Channel, TranscriptSegment
@@ -308,3 +310,206 @@ def test_a_breath_is_still_a_breath_with_the_shipped_settings():
     recorder.start_worker()
     feed(recorder, [speech(20), silence(split), speech(20), silence(split)])
     assert recorder.stop() == "So I think we should ship."
+
+
+class FlakyTranscriber(CountingTranscriber):
+    """Fails the second chunk a set number of times."""
+
+    def __init__(self, failures):
+        super().__init__()
+        self.failures = failures
+        self.attempts = []
+
+    def transcribe(self, chunk, hints=NO_HINTS):
+        self.attempts.append(hints)
+        if self.calls == 1 and self.failures:
+            self.failures -= 1
+            raise RuntimeError("model fell over")
+        return super().transcribe(chunk, hints)
+
+
+def run_three_chunks(recorder):
+    utterance = recorder.start_worker()
+    feed(recorder, [speech(6), silence(6)] * 3)
+    return recorder.stop(), utterance.problem
+
+
+def test_a_failed_chunk_is_retried_once_without_hints():
+    transcriber = FlakyTranscriber(failures=1)
+    text, problem = run_three_chunks(make_recorder(transcriber, hotwords="Oat"))
+    assert (text, problem) == ("chunk0 chunk1 chunk2", None)
+    assert transcriber.attempts[2] == NO_HINTS
+
+
+def test_a_chunk_that_fails_twice_is_reported():
+    text, problem = run_three_chunks(make_recorder(FlakyTranscriber(failures=2)))
+    assert (text, problem) == ("chunk0 Chunk1", "transcription")
+
+
+def test_a_transcription_that_times_out_is_reported(monkeypatch):
+    stuck = threading.Event()
+
+    class StuckTranscriber(CountingTranscriber):
+        def transcribe(self, chunk, hints=NO_HINTS):
+            if self.calls:
+                stuck.wait(5.0)
+            return super().transcribe(chunk, hints)
+
+    monkeypatch.setattr(recording, "_JOIN_TIMEOUT_SECONDS", 0.2)
+    text, problem = run_three_chunks(make_recorder(StuckTranscriber()))
+    stuck.set()
+    assert (text, problem) == ("chunk0", "timeout")
+
+
+class FakeCapture:
+    """Delivers one more block of speech just before the stream closes."""
+
+    opened: ClassVar[list] = []
+    dropped = 0
+
+    def __init__(self, pa, device_index, channel, clock, config, frame_queue):
+        self.frame_queue = frame_queue
+        self.open = False
+        self.dropped_blocks = self.dropped
+        FakeCapture.opened.append(self)
+
+    def start(self):
+        self.open = True
+
+    def stop(self):
+        self.frame_queue.put((Channel.MIC, 0.0, speech(6)))
+        self.open = False
+
+
+@pytest.fixture
+def capture(monkeypatch):
+    FakeCapture.opened = []
+    FakeCapture.dropped = 0
+    monkeypatch.setattr(recording, "AudioCapture", FakeCapture)
+    return FakeCapture
+
+
+def test_capture_runs_on_briefly_after_release(capture):
+    recorder = make_recorder()
+    recorder._pa = object()
+    recorder.start()
+    utterance = recorder.release()
+    assert capture.opened[0].open
+    assert utterance.finish() == "chunk0"
+    assert not capture.opened[0].open
+
+
+def test_dropped_audio_is_reported(capture):
+    capture.dropped = 3
+    recorder = make_recorder()
+    recorder._pa = object()
+    recorder.start()
+    utterance = recorder.release(post_roll=0.0)
+    utterance.finish()
+    assert utterance.problem == "dropped"
+
+
+def test_the_next_press_records_while_the_last_is_still_transcribing(capture):
+    release_model = threading.Event()
+
+    class BlockedTranscriber(CountingTranscriber):
+        def transcribe(self, chunk, hints=NO_HINTS):
+            release_model.wait(5.0)
+            return super().transcribe(chunk, hints)
+
+    recorder = make_recorder(BlockedTranscriber(["first", "second"]))
+    recorder._pa = object()
+    recorder.start()
+    first = recorder.release()
+    recorder.start()
+    old, new = capture.opened
+    assert new.open and not old.open
+    second = recorder.release(post_roll=0.0)
+    release_model.set()
+    assert sorted([first.finish(), second.finish()]) == ["first", "second"]
+
+
+def test_a_model_swap_leaves_the_utterance_in_flight_on_its_own_model():
+    recorder = make_recorder(CountingTranscriber(["old model"]))
+    recorder.start_worker()
+    feed(recorder, [speech(6)])
+    recorder.transcriber = CountingTranscriber(["new model"])
+    assert recorder.stop() == "old model"
+    recorder.start_worker()
+    feed(recorder, [speech(6)])
+    assert recorder.stop() == "new model"
+
+
+class HungCapture(FakeCapture):
+    """A device pulled out: ``stop`` does not come back until ``unplug``."""
+
+    unplug: ClassVar[threading.Event]
+
+    def start(self):
+        super().start()
+        self.frame_queue.put((Channel.MIC, 0.0, speech(6)))
+
+    def stop(self):
+        HungCapture.unplug.wait(30.0)
+
+
+@pytest.fixture
+def hung(capture, monkeypatch):
+    HungCapture.unplug = threading.Event()
+    monkeypatch.setattr(recording, "AudioCapture", HungCapture)
+    monkeypatch.setattr(recording, "_CLOSE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(recording, "_POST_ROLL_SECONDS", 0.05)
+    yield
+    HungCapture.unplug.set()
+
+
+@pytest.mark.parametrize("post_roll", [0.0, 0.01])
+def test_a_stream_that_will_not_close_does_not_block_finish(hung, post_roll):
+    recorder = make_recorder()
+    recorder._pa = object()
+    recorder.start()
+    utterance = recorder.release(post_roll=post_roll)
+    assert utterance.finish() == "chunk0"
+    assert utterance.problem == "stuck"
+
+
+def test_a_press_after_a_stuck_stream_fails_quickly(hung):
+    recorder = make_recorder()
+    recorder._pa = object()
+    recorder.start()
+    recorder.release(post_roll=0.0).finish()
+    for _ in range(2):
+        with pytest.raises(recording.MicrophoneStuck):
+            recorder.start()
+    recorder.close()
+
+
+def test_a_device_that_went_away_is_rescanned_on_the_next_press(capture, monkeypatch):
+    import pyaudiowpatch
+
+    class FakeHost:
+        opened = 0
+
+        def __init__(self):
+            FakeHost.opened += 1
+            self.number = FakeHost.opened
+
+        def terminate(self):
+            pass
+
+    class StaleCapture(FakeCapture):
+        def __init__(self, pa, *args):
+            super().__init__(pa, *args)
+            self.stale = pa.number == 1
+
+        def start(self):
+            if self.stale:
+                raise OSError("invalid device")
+            super().start()
+
+    monkeypatch.setattr(pyaudiowpatch, "PyAudio", FakeHost)
+    monkeypatch.setattr(recording, "AudioCapture", StaleCapture)
+    recorder = make_recorder()
+    recorder.start()
+    assert FakeHost.opened == 2
+    assert recorder.stop() == "chunk0"

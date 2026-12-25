@@ -73,6 +73,18 @@ def test_digits_and_ordinary_repeats_are_left_alone(spoken):
     assert collapse_repeated_runs(spoken) == spoken
 
 
+@pytest.mark.parametrize(
+    "spoken",
+    ["Thank you, thank you, thank you.", "Come on, come on, come on!"],
+)
+def test_a_pair_said_three_times_is_ordinary_speech(spoken):
+    assert collapse_repeated_runs(spoken) == spoken
+
+
+def test_a_pair_said_four_times_is_a_loop():
+    assert collapse_repeated_runs(" ".join(["Thank you."] * 4)) == "Thank you."
+
+
 def test_a_loop_that_mentions_a_number_still_collapses():
     sentence = "We need 5 more seats."
     assert collapse_repeated_runs(" ".join([sentence] * 6)) == sentence

@@ -1,9 +1,10 @@
 """The dictation state machine: chord -> capture -> format -> insert.
 
 Hotkey callbacks arrive on the low-level keyboard hook thread, so they only
-drop a command on a queue; one worker thread does the real work. That also
-serializes it — opening the mic, transcribing and inserting can never
-interleave with the next chord press.
+drop a command on a queue. One thread opens and closes the microphone; a
+second transcribes, formats and inserts, so a press is never kept waiting by
+the dictation before it. That second thread is a queue, so text is inserted
+in the order it was spoken. It inserts nothing while a later chord is held.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from ..hotkeys import Chord, HotkeyListener
 from ..log import error_kind
 from ..settings import REPLAY_KEY
 from ..transcriber import Transcriber
-from .format import format_dictation, vocabulary_hotwords
+from .format import TEXT_MODE, apply_rules, format_dictation, vocabulary_hotwords
 from .phases import (
     CANCELLED,
     ERROR,
@@ -36,19 +37,31 @@ from .phases import (
     TRANSCRIBING,
     DictationPhase,
 )
-from .recorder import UtteranceRecorder
+from .recorder import Utterance, UtteranceRecorder
 
 log = logging.getLogger(__name__)
 
 _ARM: Final = "arm"
 _CANCEL: Final = "cancel"
+_ESCAPE: Final = "escape"
 _RELEASE: Final = "release"
 _REPLAY: Final = "replay"
 _RESCAN: Final = "rescan"
 _SHUTDOWN: Final = "shutdown"
-_CommandKind = Literal["arm", "cancel", "release", "replay", "rescan", "shutdown"]
+_CommandKind = Literal[
+    "arm", "cancel", "escape", "release", "replay", "rescan", "shutdown"
+]
 
 _RESCAN_WAIT_SECONDS = 1.0
+_SHUTDOWN_WAIT_SECONDS = 3.0
+_RECORDER_CLOSE_SECONDS = 0.5
+
+_PROBLEMS = {
+    "stuck": ("MIC STUCK", "the microphone did not close; check the end of the text"),
+    "timeout": ("TIMED OUT", "transcription timed out; some words are missing"),
+    "transcription": ("PARTIAL TEXT", "part of that was not transcribed"),
+    "dropped": ("AUDIO LOST", "the computer fell behind and lost some audio"),
+}
 
 _LATCH_SPEECH_CEILING = 0.35
 HISTORY_LIMIT = 20
@@ -78,6 +91,27 @@ class _Command:
     rescanned: bool = False
 
 
+@dataclass(eq=False)
+class _Job:
+    """A released utterance waiting to be inserted, or a replay."""
+
+    utterance: Utterance | None
+    hwnd: int
+    force_email: bool = False
+    cancelled: bool = False
+    inserting: bool = False
+    replay_text: str | None = None
+
+
+def _about_an_earlier_dictation(details: dict) -> dict:
+    """Shown after a later recording, which did not fail."""
+    return {
+        **details,
+        "error": f"an earlier dictation: {details.get('error')}",
+        "reason": "EARLIER ERROR",
+    }
+
+
 class DictationController:
     """Owns the recorder and the chord bindings. ``format_text`` maps the raw
     transcript to the text to insert plus a mode label."""
@@ -101,6 +135,13 @@ class DictationController:
         self._recorder: UtteranceRecorder | None = None
         self._commands: queue.Queue[_Command] = queue.Queue(maxsize=32)
         self._worker: threading.Thread | None = None
+        self._job_queue: queue.Queue[_Job | None] = queue.Queue()
+        self._jobs: list[_Job] = []
+        self._processor: threading.Thread | None = None
+        self._state_lock = threading.RLock()
+        self._keys_free = threading.Condition(self._state_lock)
+        self._deferred_error: dict | None = None
+        self._stop_press = False
         self._listener: HotkeyListener | None = None
 
         self._recording = False
@@ -137,37 +178,62 @@ class DictationController:
         PyAudio and the Silero session on that background thread rather than
         on the first hotkey press."""
         self._transcriber = transcriber
-        self._recorder = UtteranceRecorder(
-            self._config,
-            transcriber,
-            device_index=self.options.device_index,
-            level_sink=self._level_sink,
-            hotwords=vocabulary_hotwords(self.options.vocabulary),
-        )
-        try:
-            self._recorder.prepare()
-        except Exception as error:
-            log.error("dictation audio unavailable: %s: %s", error_kind(error), error)
-            self._recorder = None
-            self._publish(ERROR, error=str(error))
-            return
-        self._publish(IDLE)
+        if self._recorder is not None:
+            self._recorder.transcriber = transcriber
+        else:
+            recorder = UtteranceRecorder(
+                self._config,
+                transcriber,
+                device_index=self.options.device_index,
+                level_sink=self._level_sink,
+                hotwords=vocabulary_hotwords(self.options.vocabulary),
+            )
+            try:
+                recorder.prepare()
+            except Exception as error:
+                log.error("dictation audio unavailable: %s: %s", error_kind(error), error)
+                self._publish(ERROR, error=str(error), reason="MIC ERROR")
+                return
+            self._recorder = recorder
+        with self._state_lock:
+            if not self._recording and not self._jobs:
+                self._publish(IDLE)
 
     def start(self) -> None:
         if self._worker is not None:
             return
+        self._processor = threading.Thread(
+            target=self._process_jobs, name="dictation-insert", daemon=True
+        )
+        self._processor.start()
         self._worker = threading.Thread(
             target=self._run, name="dictation-controller", daemon=True
         )
         self._worker.start()
 
     def stop(self) -> None:
+        """Every wait shares one deadline, so that quitting still has time to
+        restore the clipboard and unhook before the exit backstop."""
+        deadline = time.monotonic() + _SHUTDOWN_WAIT_SECONDS
+
+        def left() -> float:
+            return max(0.0, deadline - time.monotonic())
+
         if self._worker is not None:
             self._commands.put(_Command(_SHUTDOWN))
-            self._worker.join(timeout=5.0)
+            self._worker.join(timeout=left())
             self._worker = None
+        if self._processor is not None:
+            self._job_queue.put(None)
+            self._processor.join(timeout=left())
+            self._processor = None
+            self._cancel_jobs()
         if self._recorder is not None:
-            self._recorder.close()
+            closer = threading.Thread(
+                target=self._recorder.close, name="dictation-close", daemon=True
+            )
+            closer.start()
+            closer.join(max(left(), _RECORDER_CLOSE_SECONDS))
             self._recorder = None
 
     def bind(self, listener: HotkeyListener) -> None:
@@ -206,13 +272,26 @@ class DictationController:
             listener.unbind(name)
 
     def rebind(self, options: DictationOptions) -> None:
-        self._post(_CANCEL)
+        """Only a change of chords interrupts a recording: its release might
+        never arrive. Saving any other setting leaves the dictation alone."""
+        chords_changed = self._chords(options) != self._chords(self.options)
+        if chords_changed:
+            self._post(_CANCEL)
         self.options = options
         if self._recorder is not None:
             self._recorder.hotwords = vocabulary_hotwords(options.vocabulary)
-        if self._listener is not None:
+        if chords_changed and self._listener is not None:
             self.unbind(self._listener)
             self.bind(self._listener)
+
+    @staticmethod
+    def _chords(options: DictationOptions) -> tuple:
+        return (
+            options.enabled,
+            options.modifiers,
+            options.email_modifiers,
+            options.replay_modifiers,
+        )
 
     def rescan_audio_devices(self) -> bool:
         """Reopen dictation's audio handle so the next one opened anywhere in
@@ -230,8 +309,8 @@ class DictationController:
         return command.done.wait(_RESCAN_WAIT_SECONDS) and command.rescanned
 
     def _cancel_if_active(self) -> None:
-        if self._recording:
-            self._post(_CANCEL)
+        if self._recording or self._jobs or not self._commands.empty():
+            self._post(_ESCAPE)
 
     @staticmethod
     def _capture_target() -> int:
@@ -266,13 +345,16 @@ class DictationController:
         except Exception as error:
             log.error("dictation failed: %s", error_kind(error))
             self._abandon()
-            self._publish(ERROR, error=str(error))
+            reason = "MIC ERROR" if command.kind == _ARM else ""
+            self._publish(ERROR, error=str(error), reason=reason)
 
     def _handle(self, command: _Command) -> None:
         if command.kind == _ARM:
             self._on_arm(command)
         elif command.kind == _CANCEL:
             self._on_cancel()
+        elif command.kind == _ESCAPE:
+            self._on_escape()
         elif command.kind == _RELEASE:
             self._on_release(command)
         elif command.kind == _REPLAY:
@@ -295,42 +377,96 @@ class DictationController:
         """Re-insert the last dictation wherever the cursor is now, which is
         the point: the usual reason to replay is that it landed in the wrong
         window the first time."""
-        if self._recording or not self.last_text:
+        if self._recording:
             return
-        inject.inject(
-            self.last_text,
-            hwnd=command.hwnd,
-            restore_clipboard=self.options.restore_clipboard,
-        )
-        self._publish(INSERTED, mode="replay", characters=len(self.last_text))
+        self._submit(_Job(None, command.hwnd, replay_text=self.last_text))
 
     def _on_arm(self, command: _Command) -> None:
+        """A press while latched ends that recording. The email chord pressed
+        as Ctrl, Win, Shift arrives as a plain arm and then an email one, so
+        the second must upgrade a recording or be part of the stopping press."""
         if self._recording:
             if self._latched:
+                self._stop_press = True
                 self._commit()
+            elif (
+                self._is_wider_chord(command)
+                and command.force_email != self._force_email
+            ):
+                self._force_email = command.force_email
+                self._publish(LISTENING, email=self._force_email)
             return
+        if self._stop_press and self._is_wider_chord(command):
+            return
+        self._stop_press = False
         if self._recorder is None:
             self._publish(LOADING)
             return
+        with self._state_lock:
+            self._recording = True
+            self._latched = False
         self._target_hwnd = command.hwnd
         self._force_email = command.force_email
         self._recorder.start()
-        self._recording = True
-        self._latched = False
         self._publish(LISTENING, email=self._force_email)
 
+    def _is_wider_chord(self, command: _Command) -> bool:
+        """Whether this arm is the chord with more keys, which arrives after
+        the other one when both are pressed on the way to it."""
+        email = set(self.options.email_modifiers)
+        plain_is_wider = bool(email) and email < set(self.options.modifiers)
+        return command.force_email != plain_is_wider
+
     def _on_cancel(self) -> None:
+        self._stop_press = False
         if not self._recording:
             return
         self._abandon()
-        self._publish(CANCELLED)
+        self._publish_cancelled()
+
+    def _on_escape(self) -> None:
+        """Ends the recording in progress, or failing that stops the text
+        still being processed from being inserted."""
+        if self._recording:
+            self._on_cancel()
+        elif self._cancel_jobs():
+            self._publish_cancelled()
+
+    def _publish_cancelled(self) -> None:
+        with self._state_lock:
+            self._publish(CANCELLED)
+            if self._deferred_error is not None:
+                self._publish(ERROR, **self._deferred_error)
+                self._deferred_error = None
+
+    def _cancel_jobs(self) -> bool:
+        with self._state_lock:
+            waiting = [job for job in self._jobs if not job.inserting]
+            for job in waiting:
+                job.cancelled = True
+            self._keys_free.notify_all()
+            return bool(waiting)
+
+    def _claim_insert(self, job: _Job) -> bool:
+        """Waits while a later recording's chord is held: pasting then would
+        lift those keys and could pull focus to the earlier window. After
+        this, Esc can no longer stop the job."""
+        with self._state_lock:
+            self._keys_free.wait_for(
+                lambda: job.cancelled or not self._recording or self._latched
+            )
+            job.inserting = not job.cancelled
+            return job.inserting
 
     def _on_release(self, command: _Command) -> None:
+        self._stop_press = False
         if not self._recording or self._latched:
             return
         if self._should_latch(command.held_seconds):
-            self._latched = True
-            self._publish(LATCHED, email=self._force_email)
+            with self._state_lock:
+                self._latched = True
+                self._keys_free.notify_all()
+                self._publish(LATCHED, email=self._force_email)
             return
         self._commit()
 
@@ -343,29 +479,118 @@ class DictationController:
         return recorder is None or recorder.speech_seconds <= _LATCH_SPEECH_CEILING
 
     def _commit(self) -> None:
-        self._publish(TRANSCRIBING)
-        raw = self._recorder.stop()
-        self._recording = False
-        self._latched = False
-        if not raw:
-            self._publish(IDLE)
-            return
-        self._publish(FORMATTING, email=self._force_email)
-        text, mode = self._format_text(raw, self._force_email)
+        utterance = self._recorder.release()
+        job = _Job(utterance, self._target_hwnd, self._force_email)
+        with self._state_lock:
+            self._jobs.append(job)
+            self._recording = False
+            self._latched = False
+            self._keys_free.notify_all()
+            self._publish(TRANSCRIBING)
+        self._hand_over(job)
+
+    def _submit(self, job: _Job) -> None:
+        with self._state_lock:
+            self._jobs.append(job)
+        self._hand_over(job)
+
+    def _hand_over(self, job: _Job) -> None:
+        """Without a running processor the job is done here and now."""
+        if self._processor is None:
+            self._run_job(job)
+        else:
+            self._job_queue.put(job)
+
+    def _process_jobs(self) -> None:
+        while True:
+            job = self._job_queue.get()
+            if job is None:
+                return
+            self._run_job(job)
+
+    def _run_job(self, job: _Job) -> None:
+        try:
+            if job.utterance is None:
+                self._replay(job)
+            else:
+                self._deliver(job)
+        except Exception as error:
+            log.error("dictation failed: %s", error_kind(error))
+            reason = "NOT PASTED" if isinstance(error, inject.InjectionError) else ""
+            self._report(job, ERROR, error=str(error), reason=reason)
+        finally:
+            with self._state_lock:
+                self._jobs.remove(job)
+
+    def _report(self, job: _Job, phase: DictationPhase, **details) -> None:
+        """A recording in progress owns the HUD, so an earlier dictation's
+        progress stays quiet and its failure waits until this one is done."""
+        with self._state_lock:
+            if job.cancelled:
+                return
+            if self._recording:
+                if phase == ERROR:
+                    self._deferred_error = _about_an_earlier_dictation(details)
+                return
+            if phase in (IDLE, INSERTED) and self._deferred_error is not None:
+                phase, details = ERROR, self._deferred_error
+            if phase in (IDLE, INSERTED, ERROR):
+                self._deferred_error = None
+            self._publish(phase, **details)
+
+    def _replay(self, job: _Job) -> None:
+        text = job.replay_text
         if not text:
-            self._publish(IDLE)
+            return
+        inject.wait_for_paste_target()
+        if not self._claim_insert(job):
+            return
+        inject.inject(
+            text,
+            hwnd=job.hwnd,
+            restore_clipboard=self.options.restore_clipboard,
+        )
+        self._report(job, INSERTED, mode="replay", characters=len(text))
+
+    def _deliver(self, job: _Job) -> None:
+        if self.phase != TRANSCRIBING:
+            self._report(job, TRANSCRIBING)
+        utterance = job.utterance
+        assert utterance is not None
+        raw = utterance.finish()
+        problem = utterance.problem
+        failure = {}
+        if problem is not None:
+            reason, message = _PROBLEMS[problem]
+            failure = {"error": message, "reason": reason}
+        text, mode = "", TEXT_MODE
+        if raw and not job.cancelled:
+            self._report(job, FORMATTING, email=job.force_email)
+            text, mode = self._format_text(raw, job.force_email)
+        elif raw:
+            text = apply_rules(
+                raw, self.options.vocabulary, self.options.spoken_punctuation
+            )
+        if not text:
+            self._report(job, ERROR if failure else IDLE, **failure)
             return
         # Recorded before the insert, not after: if the target window is gone
         # the insert raises, and the transcript has to survive that or the
-        # dictation is lost for good.
+        # dictation is lost for good. The same goes for one cancelled by Esc.
         self.last_text = text
         self._remember(text, mode)
+        inject.wait_for_paste_target()
+        if not self._claim_insert(job):
+            return
         inject.inject(
             text,
-            hwnd=self._target_hwnd,
+            hwnd=job.hwnd,
             restore_clipboard=self.options.restore_clipboard,
         )
-        self._publish(INSERTED, mode=mode, characters=len(text))
+        if failure:
+            self._report(job, ERROR, **failure)
+        else:
+            self._report(job, INSERTED, mode=mode, characters=len(text))
 
     def _remember(self, text: str, mode: str) -> None:
         with self._history_lock:
@@ -392,8 +617,10 @@ class DictationController:
     def _abandon(self) -> None:
         if self._recorder is not None:
             self._recorder.cancel()
-        self._recording = False
-        self._latched = False
+        with self._state_lock:
+            self._recording = False
+            self._latched = False
+            self._keys_free.notify_all()
 
     def _publish(self, phase: DictationPhase, **details) -> None:
         self.phase = phase

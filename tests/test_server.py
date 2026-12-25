@@ -899,3 +899,26 @@ def test_a_started_meeting_is_watched_without_any_line_arriving(monkeypatch):
         assert seen.wait(timeout=5.0)
     finally:
         state.session = None
+
+
+def test_a_slow_older_model_load_never_replaces_a_newer_choice():
+    state = AppState(Config(model_name="medium.en"), transcriber=None)
+    newer = object()
+
+    state.model_ready(newer, elapsed=1.0, model_name="medium.en")
+    state.model_ready(object(), elapsed=9.0, model_name="small.en")
+    state.model_failed(RuntimeError("late"), elapsed=9.0, model_name="small.en")
+
+    assert state.transcriber is newer
+    assert state.status()["model_status"] == "ready"
+
+
+def test_an_old_failed_load_leaves_the_same_model_chosen_again_working(tmp_path):
+    state = AppState(Config(model_name="small.en"), transcriber=None, out_dir=tmp_path)
+    working = object()
+    state.model_ready(working, elapsed=1.0, model_name="small.en")
+
+    state.model_failed(RuntimeError("late"), elapsed=9.0, model_name="small.en")
+
+    assert state.transcriber is working
+    assert state.model_status == "ready"
