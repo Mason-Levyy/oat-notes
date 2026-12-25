@@ -262,8 +262,14 @@ class DictationController:
                 "dictation-replay",
                 Chord.of(self.options.replay_modifiers, REPLAY_KEY),
                 on_press=lambda: self._post(_REPLAY, hwnd=self._capture_target()),
+                swallow=self._can_replay,
             )
-        listener.bind("dictation-cancel", Chord.of((), "esc"), self._cancel_if_active)
+        listener.bind(
+            "dictation-cancel",
+            Chord.of((), "esc"),
+            self._cancel_if_active,
+            swallow=self._can_cancel,
+        )
 
     def unbind(self, listener: HotkeyListener) -> None:
         for name in (
@@ -307,6 +313,18 @@ class DictationController:
             log.warning("audio device rescan dropped: worker queue is full")
             return False
         return command.done.wait(_RESCAN_WAIT_SECONDS) and command.rescanned
+
+    def _can_replay(self) -> bool:
+        return self.last_text is not None and not self._recording
+
+    def _can_cancel(self) -> bool:
+        """Read on the hook thread, so it takes no lock. Text already being
+        pasted can no longer be stopped, and Esc is the application's."""
+        return (
+            self._recording
+            or not self._commands.empty()
+            or any(not job.cancelled and not job.inserting for job in list(self._jobs))
+        )
 
     def _cancel_if_active(self) -> None:
         if self._recording or self._jobs or not self._commands.empty():

@@ -720,3 +720,8 @@ drawModelSettings();
             'message.textContent === "SMALL.EN READY"',
         )
     )
+
+
+def test_a_dictation_phase_that_arrives_during_a_refresh_is_not_overwritten():
+    declaration = re.search(r"const REPLAYED_EVENTS = .*?\]\);", SCRIPT, re.DOTALL)
+    assert '"dictation"' in declaration.group(0)

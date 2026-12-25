@@ -14,6 +14,7 @@ import logging
 import re
 from collections.abc import Sequence
 
+from ..fillers import DICTATION_FILLERS
 from ..llm import LlmEngine
 from ..log import error_kind
 from ..repetition import is_number
@@ -21,9 +22,9 @@ from .stitch import keeps_its_case
 
 log = logging.getLogger(__name__)
 
-_FILLERS = ("um", "uhm", "uh", "erm", "hmm", "mhm")
 _FILLERS_THAT_ARE_ALSO_WORDS = ("er", "ah", "mm")
 _HESITATIONS_ANYWHERE = ("er", "ah")
+_FILLERS = tuple(sorted(DICTATION_FILLERS.difference(_FILLERS_THAT_ARE_ALSO_WORDS)))
 
 
 def _filler(words: Sequence[str]) -> str:
@@ -37,7 +38,7 @@ _FILLER_WITH_SURROUNDING_COMMAS = re.compile(
 _HESITATION_SET_OFF_BY_PUNCTUATION = re.compile(
     r"(?:(?<![^,.!?;:\n])[ \t]*" + _filler(_HESITATIONS_ANYWHERE) + r"[ \t]*,"
     r"|(?<![^.!?\n])[ \t]*" + _filler(("mm",)) + r"[ \t]*,"
-    r"|,[ \t]*" + _filler(_FILLERS_THAT_ARE_ALSO_WORDS) + r"(?=[ \t]*(?:[.!?;:\n]|$)))[ \t]*",
+    r"|,[ \t]*" + _filler(_HESITATIONS_ANYWHERE) + r"(?=[ \t]*(?:[.!?;:\n]|$)))[ \t]*",
     re.IGNORECASE | re.MULTILINE,
 )
 _WORDS_THAT_ARE_ONLY_STUTTERED = ("the", "a", "an", "i", "we", "to", "and", "of", "my", "but")
@@ -52,10 +53,89 @@ _LOOPED_WORD_OR_PAIR = re.compile(
     r"(?<!\S)(\S+(?:[ \t]+\S+)?)(?:[ \t]+\1){3,}(?![\w'-])", re.IGNORECASE
 )
 
+_LOOPED_NUMBER_MODIFIER = re.compile(
+    r"(?<!\S)(point|double|triple)(?:[ \t]+\1(?![\w'-])){3,}", re.IGNORECASE
+)
+
 _WORDS_THAT_MAKE_NEW_LINE_A_NOUN = (
     "a", "an", "the", "new", "each", "every", "this", "that", "another", "any",
     "our", "your", "my", "his", "her", "their", "its", "no", "whole",
 )
+
+
+_WORDS_THAT_MAKE_PUNCTUATION_A_NOUN = (
+    "(?-i:a)", "an", "the", "each", "every", "any",
+    "our", "your", "my", "his", "their", "its",
+)
+
+
+def _unless_a_noun(
+    spoken: str,
+    nouns_after: Sequence[str] = _WORDS_THAT_MAKE_PUNCTUATION_A_NOUN,
+) -> str:
+    """Matches the word, but not "a comma" or "the period of"."""
+    after_determiner = "".join(rf"(?<!\b{word}\s)" for word in nouns_after)
+    if "(?-i:a)" in nouns_after:
+        after_determiner += r"(?<!^A\s)(?<![.!?\n]\s(?-i:A)\s)(?<!\n(?-i:A)\s)"
+    return rf"{after_determiner}(?<!\w)(?:{spoken})(?!\w)(?!\s+of\b(?!\s+course\b))"
+
+
+_AT_THE_END_OF_A_SENTENCE = (
+    r"(?=[.,!?;:]*[ \t]*(?:$|\n)|[.,!?;:]+\s+(?-i:[A-Z])|\s+(?-i:(?!I(?![\w-]))[A-Z])"
+    r"|[.,!?;:]*[ \t]+(?:(?:close|end)\s+quotes?|close\s+(?:paren|parenthesis|bracket))\b)"
+)
+_DASH_DETERMINERS = (
+    "the", "another", "each", "every", "any", "no",
+    "our", "your", "my", "his", "her", "their", "its",
+)
+_A_AS_AN_ARTICLE = (
+    r"(?<!\w[ \t](?-i:a)\s)(?<!^(?-i:A)\s)"
+    r"(?<![.!?\n]\s(?-i:A)\s)(?<!\n(?-i:A)\s)"
+)
+_WORDS_THAT_NAME_A_PERIOD = (
+    "trial", "grace", "notice", "time", "billing", "pay", "probation",
+    "probationary", "waiting", "cooling[ -]off", "reporting", "warranty",
+    "transition", "review", "lunch", "holding", "blackout", "long", "short",
+    "same", "first", "last", "next",
+)
+_NOT_AFTER_A_PERIOD_NAME = "".join(
+    rf"(?<!\b{word}\s)" for word in _WORDS_THAT_NAME_A_PERIOD
+) + "".join(rf"(?<!-{unit}\s)" for unit in ("day", "week", "month", "year"))
+_DETERMINERS_OF_A_STOP = (*_WORDS_THAT_MAKE_PUNCTUATION_A_NOUN, "this")
+_DETERMINERS_OF_A_STOP_IN_RUNNING_SPEECH = (
+    *_DETERMINERS_OF_A_STOP,
+    "that", "another", "no", "at", "what", "which", "one", "her",
+)
+_WORDS_THAT_FOLLOW_A_NOUN = (
+    "is|was|are|were|will|would|has|had|ends|ended|starts|started|begins|began"
+    "|closes|closed|between|when|where|during|from|for|in|on|after|before"
+)
+_IN_RUNNING_SPEECH = (
+    rf"(?![ \t]+(?:{_WORDS_THAT_FOLLOW_A_NOUN})(?![\w'-]))"
+    r"[ \t]+((?-i:[a-z]|I(?![\w-])))"
+)
+
+
+def _stop_in_running_speech(match: re.Match) -> str:
+    letter = match.group(1)
+    if not keeps_its_case(match.string[match.start(1) :], ()):
+        letter = letter.upper()
+    return f". {letter}"
+
+
+def _spoken_stops(spoken: str) -> tuple[tuple[str, object], ...]:
+    """Ending a sentence, the word becomes a stop unless a noun phrase takes
+    it. Running on into more words takes a little more to rule the noun out."""
+    ending = _unless_a_noun(spoken, _DETERMINERS_OF_A_STOP)
+    running = _unless_a_noun(spoken, _DETERMINERS_OF_A_STOP_IN_RUNNING_SPEECH)
+    return (
+        (r"\s*" + _NOT_AFTER_A_PERIOD_NAME + ending + _AT_THE_END_OF_A_SENTENCE, "."),
+        (
+            r"\s*" + _NOT_AFTER_A_PERIOD_NAME + running + _IN_RUNNING_SPEECH,
+            _stop_in_running_speech,
+        ),
+    )
+
 
 
 def _line_command(noun: str) -> re.Pattern:
@@ -73,20 +153,28 @@ _LINE_COMMANDS = (
     (_line_command("paragraph"), "\n\n"),
     (_line_command("line"), "\n"),
 )
-_SPOKEN_PUNCTUATION = (
-    (re.compile(r"\s*(?<!\w)question\s+mark(?!\w)", re.IGNORECASE), "?"),
-    (re.compile(r"\s*(?<!\w)exclamation\s+(?:mark|point)(?!\w)", re.IGNORECASE), "!"),
-    (re.compile(r"\s*(?<!\w)semicolon(?!\w)", re.IGNORECASE), ";"),
-    (re.compile(r"\s*(?<!\w)full\s+stop(?!\w)", re.IGNORECASE), "."),
-    (re.compile(r"\s*(?<!\w)period(?!\w)", re.IGNORECASE), "."),
-    (re.compile(r"\s*(?<!\w)comma(?!\w)", re.IGNORECASE), ","),
-    (re.compile(r"\s*(?<!\w)colon(?!\w)", re.IGNORECASE), ":"),
-    (re.compile(r"\s*(?<!\w)(?:close|end)\s+quotes?(?!\w)", re.IGNORECASE), '"'),
-    (re.compile(r"(?<!\w)(?:open|begin)\s+quotes?(?!\w)\s*", re.IGNORECASE), '"'),
-    (re.compile(r"\s*(?<!\w)close\s+(?:paren|parenthesis|bracket)(?!\w)", re.IGNORECASE), ")"),
-    (re.compile(r"(?<!\w)open\s+(?:paren|parenthesis|bracket)(?!\w)\s*", re.IGNORECASE), "("),
-    (re.compile(r"\s*(?<!\w)(?:dash|hyphen)(?!\w)\s*", re.IGNORECASE), "-"),
+_SPOKEN_PUNCTUATION = tuple(
+    (re.compile(pattern, re.IGNORECASE), mark)
+    for pattern, mark in (
+        (r"\s*" + _unless_a_noun(r"question\s+mark"), "?"),
+        (r"\s*" + _unless_a_noun(r"exclamation\s+(?:mark|point)"), "!"),
+        (r"\s*" + _unless_a_noun("semicolon"), ";"),
+        *_spoken_stops(r"full\s+stop"),
+        *_spoken_stops("period"),
+        (r"\s*" + _unless_a_noun("comma"), ","),
+        (r"\s*" + _unless_a_noun("colon"), ":"),
+        (r"\s*" + _unless_a_noun(r"(?:close|end)\s+quotes?"), '"'),
+        (_unless_a_noun(r"(?:open|begin)\s+quotes?") + r"\s*", '"'),
+        (r"\s*" + _unless_a_noun(r"close\s+(?:paren|parenthesis|bracket)"), ")"),
+        (_unless_a_noun(r"open\s+(?:paren|parenthesis|bracket)") + r"\s*", "("),
+        (
+            r"\s*" + _A_AS_AN_ARTICLE
+            + _unless_a_noun("dash|hyphen", _DASH_DETERMINERS) + r"\s*",
+            "-",
+        ),
+    )
 )
+_STOP_AFTER_A_QUESTION_OR_EXCLAMATION = re.compile(r"([?!])\.(?![A-Za-z0-9])")
 _SPACE_BEFORE_PUNCTUATION = re.compile(r"\s+([,;:!?)]|\.(?![A-Za-z0-9]))")
 _COMMA_AFTER_PUNCTUATION = re.compile(r"([,.;:!?])\s*,")
 _COMMA_BEFORE_STOP = re.compile(r",\s*([.!?])(?![A-Za-z0-9])")
@@ -167,6 +255,7 @@ def apply_rules(
     if not any(char.isalnum() for char in cleaned):
         return ""
     cleaned = _REPEAT_PATTERN.sub(r"\1", cleaned)
+    cleaned = _LOOPED_NUMBER_MODIFIER.sub(r"\1", cleaned)
     cleaned = _LOOPED_PHRASE.sub(_collapse_loop, cleaned)
     cleaned = _LOOPED_WORD_OR_PAIR.sub(_collapse_loop, cleaned)
     for pattern, replacement in _LINE_COMMANDS:
@@ -182,6 +271,8 @@ def apply_rules(
     cleaned = _COMMA_AFTER_PUNCTUATION.sub(r"\1", cleaned)
     cleaned = _COMMA_BEFORE_STOP.sub(r"\1", cleaned)
     cleaned = _DOUBLE_STOP.sub(".", cleaned)
+    if spoken_punctuation:
+        cleaned = _STOP_AFTER_A_QUESTION_OR_EXCLAMATION.sub(r"\1", cleaned)
     cleaned = _end_paragraphs(cleaned.strip())
     written_forms = [written.strip() for _, written in vocabulary if written.strip()]
     return _SENTENCE_START.sub(lambda match: _capitalise(match, written_forms), cleaned)

@@ -320,7 +320,9 @@ class WindowsHookHarness:
         self.callbacks = []
         self.queued = []
         self.delivered = []
+        self.down = set()
         monkeypatch.setattr(inject, "_send", self.queued.extend)
+        monkeypatch.setattr(inject, "key_is_down", self.down.__contains__)
 
     @staticmethod
     def suppress_event():
@@ -332,6 +334,7 @@ class WindowsHookHarness:
             notify = self.listener._filter_windows_event(0x0101 if up else 0x0100, data)
         except SuppressedEvent:
             return False
+        (self.down.discard if up else self.down.add)(vk)
         self.delivered.append((vk, up))
         if notify:
             self.callbacks.append((vk, up))
@@ -341,7 +344,7 @@ class WindowsHookHarness:
         for event in self.queued:
             self.event(event.ki.wVk, bool(event.ki.dwFlags & 2), event.ki.dwExtraInfo)
         self.queued.clear()
-        names = {0xA2: "ctrl_l", 0xA0: "shift_l", 0xA4: "alt_l",
+        names = {0xA2: "ctrl_l", 0xA0: "shift_l", 0xA4: "alt_l", 0xA5: "alt_gr",
                  inject.VK_LWIN: "cmd_l", inject.VK_RWIN: "cmd_r"}
         for vk, up in self.callbacks:
             key = FakeKey(vk=vk, name=names.get(vk, ""))
@@ -568,3 +571,189 @@ def test_the_wider_chord_is_timed_from_the_first_one():
     listener._handle_release(WIN)
     assert held[0] >= 0.02
     assert phases(events) == ["press"]
+
+
+def lose_releases(harness, *vks):
+    """A lock screen or UAC prompt: the key comes up and the hook never hears."""
+    harness.drain()
+    harness.down.difference_update(vks)
+
+
+def test_a_win_release_lost_to_the_lock_screen_does_not_stay_held(monkeypatch):
+    harness = WindowsHookHarness(monkeypatch)
+    harness.event(inject.VK_LWIN)
+    harness.event(ord("L"))
+    lose_releases(harness, inject.VK_LWIN, ord("L"))
+    harness.event(0xA2)
+    harness.drain()
+    assert harness.events == []
+    assert harness.listener._held == {"ctrl"}
+
+
+def test_a_chord_interrupted_by_a_prompt_is_released_once(monkeypatch):
+    harness = WindowsHookHarness(monkeypatch)
+    harness.event(0xA2)
+    harness.event(inject.VK_LWIN)
+    lose_releases(harness, 0xA2, inject.VK_LWIN)
+    harness.event(ord("A"))
+    harness.drain()
+    assert phases(harness.events) == ["press", "cancel"]
+    harness.event(0xA2)
+    harness.event(inject.VK_LWIN)
+    harness.drain()
+    assert phases(harness.events) == ["press", "cancel", "press"]
+
+
+def test_a_modifier_after_a_prompt_commits_the_recording_once(monkeypatch):
+    harness = WindowsHookHarness(monkeypatch)
+    harness.event(0xA2)
+    harness.event(inject.VK_LWIN)
+    lose_releases(harness, 0xA2, inject.VK_LWIN)
+    harness.event(0xA0)
+    harness.drain()
+    assert phases(harness.events) == ["press", "release"]
+
+
+def test_a_key_lifted_by_our_own_paste_is_still_held(monkeypatch):
+    harness = WindowsHookHarness(monkeypatch)
+    harness.event(0xA2)
+    harness.event(inject.VK_LWIN)
+    harness.drain()
+    for up in (False, True):
+        harness.event(inject.VK_CONTROL, up=up, tag=inject.INPUT_TAG)
+    harness.down.discard(0xA2)
+    harness.event(inject.VK_LWIN)
+    harness.drain()
+    assert phases(harness.events) == ["press"]
+    assert harness.listener._held == {"ctrl", "win"}
+
+
+def test_a_tap_handled_late_still_arms(monkeypatch):
+    harness = WindowsHookHarness(monkeypatch)
+    for up in (False, True):
+        for vk in (0xA2, inject.VK_LWIN):
+            harness.event(vk, up=up)
+    harness.drain()
+    assert phases(harness.events)[0] == "press"
+
+
+ESCAPE_VK = 0x1B
+
+
+def make_swallowing_harness(monkeypatch, vk=ESCAPE_VK, modifiers=(), key="esc"):
+    harness = WindowsHookHarness(monkeypatch)
+    harness.active = True
+    harness.fired = []
+    harness.listener.bind(
+        "swallowed",
+        Chord.of(modifiers, key),
+        lambda: harness.fired.append(True),
+        swallow=lambda: harness.active,
+    )
+    return harness
+
+
+def test_escape_is_kept_from_the_application_while_dictating(monkeypatch):
+    harness = make_swallowing_harness(monkeypatch)
+    assert not harness.event(ESCAPE_VK)
+    harness.active = False
+    assert not harness.event(ESCAPE_VK)
+    assert not harness.event(ESCAPE_VK, up=True)
+    assert harness.fired == [True]
+    assert harness.event(ESCAPE_VK)
+    assert harness.event(ESCAPE_VK, up=True)
+
+
+def test_a_key_the_application_saw_go_down_is_allowed_up(monkeypatch):
+    harness = make_swallowing_harness(monkeypatch)
+    harness.active = False
+    assert harness.event(ESCAPE_VK)
+    harness.active = True
+    assert harness.event(ESCAPE_VK)
+    assert harness.event(ESCAPE_VK, up=True)
+
+
+def test_a_swallowed_press_whose_release_was_lost_is_not_remembered(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("oat_notes.hotkeys.time.monotonic", lambda: clock[0])
+    harness = make_swallowing_harness(monkeypatch)
+    assert not harness.event(ESCAPE_VK)
+    harness.active = False
+    clock[0] += 60
+    assert harness.event(ESCAPE_VK)
+    assert harness.event(ESCAPE_VK, up=True)
+
+
+def test_a_key_first_pressed_with_modifiers_is_never_swallowed_on_repeat(monkeypatch):
+    harness = make_swallowing_harness(monkeypatch)
+    harness.event(0xA0)
+    assert harness.event(ESCAPE_VK)
+    harness.event(0xA0, up=True)
+    assert harness.event(ESCAPE_VK)
+    assert harness.event(ESCAPE_VK, up=True)
+
+
+@pytest.mark.parametrize("alt, swallowed", [(0xA4, True), (0xA5, False)])
+def test_replay_is_kept_from_the_application_but_altgr_still_types(
+    monkeypatch, alt, swallowed
+):
+    harness = make_swallowing_harness(monkeypatch, modifiers=("ctrl", "alt"), key="z")
+    harness.event(0xA2)
+    harness.event(alt)
+    assert harness.event(ord("Z")) is not swallowed
+    assert harness.event(ord("Z"), up=True) is not swallowed
+    assert any(event.ki.wVk == inject.VK_NONAME for event in harness.queued) is swallowed
+    harness.drain()
+    assert harness.fired == ([True] if swallowed else [])
+
+
+@pytest.mark.parametrize("key", ["z", "2"])
+def test_a_key_typed_with_altgr_triggers_no_chord(monkeypatch, key):
+    harness = WindowsHookHarness(monkeypatch)
+    fired = []
+    harness.listener.bind(
+        "plain", Chord.of(("ctrl", "alt"), DIGIT if key == "2" else key),
+        lambda *_: fired.append(True),
+    )
+    for vk in (0xA2, 0xA5, ord(key.upper())):
+        assert harness.event(vk)
+    harness.drain()
+    assert fired == []
+
+
+@pytest.mark.parametrize("key, vk", [("esc", ESCAPE_VK), ("z", ord("Z"))])
+def test_a_release_lost_after_the_application_saw_the_key_is_forgotten(
+    monkeypatch, key, vk
+):
+    clock = [100.0]
+    monkeypatch.setattr("oat_notes.hotkeys.time.monotonic", lambda: clock[0])
+    harness = make_swallowing_harness(monkeypatch, key=key)
+    harness.active = False
+    assert harness.event(vk)
+    harness.active = True
+    clock[0] += 60
+    assert not harness.event(vk)
+    assert not harness.event(vk, up=True)
+
+
+def test_a_tap_of_win_after_a_prompt_still_opens_start(monkeypatch):
+    harness = WindowsHookHarness(monkeypatch)
+    masked = []
+    monkeypatch.setattr(inject, "release_windows_key", masked.append)
+    harness.event(0xA2)
+    harness.event(inject.VK_LWIN)
+    lose_releases(harness, 0xA2, inject.VK_LWIN)
+    harness.event(inject.VK_LWIN)
+    assert harness.event(inject.VK_LWIN, up=True)
+    assert masked == []
+
+
+def test_stop_waits_for_the_hook_thread_but_not_for_ever():
+    calls = []
+    listener = HotkeyListener()
+    listener._listener = SimpleNamespace(
+        stop=lambda: calls.append("stop"), join=calls.append
+    )
+    listener.stop()
+    assert calls[0] == "stop"
+    assert 0 < calls[1] <= 1.0

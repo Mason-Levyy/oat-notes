@@ -61,8 +61,10 @@ _UNCOPYABLE_FORMATS = frozenset(
 )
 # OLE's pointers back into the source application: stale once replayed.
 _OLE_FORMATS = ("DataObject", "Ole Private Data")
+_RICH_TEXT_FORMATS = ("HTML Format", "Rich Text Format")
 _EXCLUDE_FROM_MONITORS = "ExcludeClipboardContentFromMonitorProcessing"
 _CAN_INCLUDE_IN_HISTORY = "CanIncludeInClipboardHistory"
+_CAN_UPLOAD_TO_CLOUD = "CanUploadToCloudClipboard"
 _SNAPSHOT_LIMIT_BYTES = 128 * 1024 * 1024
 _SNAPSHOT_SECONDS = 0.5
 
@@ -299,6 +301,11 @@ def held_modifiers() -> list[int]:
     ]
 
 
+def key_is_down(vk: int) -> bool:
+    """True off Windows, where there is nothing to check a tracked key against."""
+    return not _IS_WINDOWS or bool(_user32.GetAsyncKeyState(vk) & 0x8000)
+
+
 def release_modifiers(timeout: float = _MODIFIER_WAIT_SECONDS) -> None:
     """Wait for the user to lift the chord, then force up what is left. Only
     genuinely-held keys are released: a spurious Win keyup pops the Start menu.
@@ -320,6 +327,11 @@ def release_modifiers(timeout: float = _MODIFIER_WAIT_SECONDS) -> None:
 
 def _menu_mask_inputs() -> list[INPUT]:
     return [_key_input(VK_NONAME), _key_input(VK_NONAME, up=True)]
+
+
+def mask_menu_keys() -> None:
+    """Keeps a following lone Alt or Win release from opening a menu."""
+    _send(_menu_mask_inputs())
 
 
 def release_windows_key(vk: int) -> None:
@@ -398,6 +410,7 @@ def _mark_private() -> None:
     """Keep the contents out of Win+V history and cloud clipboard sync."""
     _set_clipboard_data(_registered_format(_EXCLUDE_FROM_MONITORS), b"\0")
     _set_clipboard_data(_registered_format(_CAN_INCLUDE_IN_HISTORY), bytes(4))
+    _set_clipboard_data(_registered_format(_CAN_UPLOAD_TO_CLOUD), bytes(4))
 
 
 def _replace_clipboard(
@@ -513,8 +526,9 @@ def _snapshot_clipboard() -> _Formats:
 
     A format that is not plain memory, cannot be read, or would push the total
     past the size limit is left out. Reading a format can make its owner render
-    it, so text, files and bitmaps are read first and no further format is
-    started after the time limit. When nothing can be saved the result is
+    it, so text, files, rich text and bitmaps are read first and no further
+    format is started after the time limit. A source application that hangs
+    while rendering one cannot be interrupted. When nothing can be saved the result is
     empty and the dictation simply stays on the clipboard, still excluded from
     history and sync.
     """
@@ -523,7 +537,10 @@ def _snapshot_clipboard() -> _Formats:
         skipped = {
             _user32.RegisterClipboardFormatW(name)
             for name in (
-                *_OLE_FORMATS, _EXCLUDE_FROM_MONITORS, _CAN_INCLUDE_IN_HISTORY
+                *_OLE_FORMATS,
+                _EXCLUDE_FROM_MONITORS,
+                _CAN_INCLUDE_IN_HISTORY,
+                _CAN_UPLOAD_TO_CLOUD,
             )
         } | _UNCOPYABLE_FORMATS
         listed: list[int] = []
@@ -532,7 +549,8 @@ def _snapshot_clipboard() -> _Formats:
             if clipboard_format not in skipped:
                 listed.append(clipboard_format)
             clipboard_format = _user32.EnumClipboardFormats(clipboard_format)
-        first = (_CF_UNICODETEXT, _CF_HDROP, _CF_DIB, _CF_DIBV5)
+        rich = map(_user32.RegisterClipboardFormatW, _RICH_TEXT_FORMATS)
+        first = (_CF_UNICODETEXT, _CF_HDROP, *rich, _CF_DIB, _CF_DIBV5)
         saved: dict[int, bytes] = {}
         remaining = _SNAPSHOT_LIMIT_BYTES
         deadline = time.monotonic() + _SNAPSHOT_SECONDS

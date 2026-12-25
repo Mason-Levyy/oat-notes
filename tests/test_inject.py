@@ -546,3 +546,28 @@ def test_a_stale_sequence_number_leaves_the_real_clipboard_alone():
 def test_elevation_is_readable_for_this_process():
     process = inject._kernel32.GetCurrentProcess()
     assert inject._token_is_elevated(process) in (True, False)
+
+
+def test_all_three_documented_privacy_formats_are_written(monkeypatch):
+    win32 = FakeWin32().install(monkeypatch)
+    inject.write_clipboard_text("dictated")
+    assert win32.data("ExcludeClipboardContentFromMonitorProcessing") is not None
+    assert win32.data("CanIncludeInClipboardHistory") == bytes(4)
+    assert win32.data("CanUploadToCloudClipboard") == bytes(4)
+
+
+@pytest.mark.parametrize("rich", ["HTML Format", "Rich Text Format"])
+def test_rich_text_is_saved_before_bitmaps_and_slow_formats(win32, monkeypatch, rich):
+    win32.put({"Slow": b"slow", 8: b"dib", rich: b"styled", 13: b"t\0\0\0"})
+    read = win32.GetClipboardData
+
+    def render(fmt):
+        if fmt in (win32.names["Slow"], 8):
+            win32.clock.now += 1.0
+        return read(fmt)
+
+    monkeypatch.setattr(win32, "GetClipboardData", render)
+    monkeypatch.setattr(inject, "_SNAPSHOT_LIMIT_BYTES", 12)
+    inject.paste_text("dictated")
+    win32.fire_timers()
+    assert win32.data(rich) == b"styled"

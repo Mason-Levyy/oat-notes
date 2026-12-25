@@ -197,3 +197,20 @@ def test_a_pause_after_the_does_not_make_new_line_a_command(pause):
     pieces = [Piece("The."), Piece("New line is here.", pause)]
     stitched = stitch_pieces(pieces, 0.7, 1.2)
     assert apply_rules(stitched) == "The new line is here."
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("Add another.", "New line to the file."),
+        ("Add this.", "New line to the file."),
+    ],
+)
+def test_a_pause_after_a_determiner_does_not_make_a_line_break(before, after):
+    pieces = [Piece(before), Piece(after, pause_before=1.0)]
+    assert "\n" not in apply_rules(stitch_pieces(pieces, 0.6, 2.0))
+
+
+def test_new_line_said_after_a_sentence_ending_in_that_is_still_a_command():
+    pieces = [Piece("I like that."), Piece("New line.", pause_before=1.0)]
+    assert apply_rules(stitch_pieces(pieces, 0.6, 2.0)) == "I like that."

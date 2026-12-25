@@ -1,6 +1,7 @@
 import queue
 import threading
 from itertools import pairwise
+from types import SimpleNamespace
 
 import pytest
 
@@ -212,8 +213,8 @@ def test_a_short_error_reason_is_shown(reason):
 
 
 def test_work_area_is_sane():
-    left, top, right, bottom = hud.cursor_work_area()
-    assert right > left and bottom > top
+    (left, top, right, bottom), scale = hud.target_monitor()
+    assert right > left and bottom > top and scale >= 1.0
 
 
 def test_focus_guard_tolerates_a_missing_window():
@@ -253,3 +254,129 @@ def test_shutdown_skips_the_overlay_when_disabled():
     state = FakeState()
     state.shutdown.set()
     await_shutdown(state, ExplodingOverlay(), show_overlay=False)
+
+
+def test_turning_the_hud_off_hides_it_and_turning_it_on_shows_it_again():
+    wanted = [True]
+    drawn = []
+    overlay = Overlay(enabled=lambda: wanted[0])
+    overlay._render = lambda: drawn.append(overlay._state.phase)
+    overlay._hide = lambda: drawn.append("hidden")
+    overlay.post_phase(hud.LATCHED)
+    overlay._drain()
+    wanted[0] = False
+    overlay._drain()
+    wanted[0] = True
+    overlay.post_level(0.5)
+    overlay._drain()
+    assert drawn == [hud.LATCHED, "hidden", hud.LATCHED]
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.5, 2.0])
+@pytest.mark.parametrize("work", [(0, 0, 1920, 1040), (-2560, -200, 0, 1200)])
+def test_the_pill_grows_with_display_scaling_and_stays_on_its_monitor(work, scale):
+    width, height, x, y = hud.placement(work, scale)
+    assert (width, height) == (round(174 * scale), round(30 * scale))
+    assert work[0] <= x and x + width <= work[2]
+    assert work[1] <= y and y + height <= work[3]
+
+
+class FakeRoot:
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        return lambda *a, **k: self.calls.append(name)
+
+    def wm_frame(self):
+        return "0x10"
+
+
+class FakeUser32:
+    def __init__(self):
+        self.shown = []
+        self.GetForegroundWindow = lambda: 0
+
+    def SetWindowPos(self, hwnd, after, x, y, cx, cy, flags):
+        self.shown.append(("pos", flags & 0x0010))
+
+    def ShowWindow(self, hwnd, how):
+        self.shown.append(("show", how))
+
+
+def test_showing_and_hiding_on_windows_never_activates_the_hud(monkeypatch):
+    user32 = FakeUser32()
+    monkeypatch.setattr(hud.sys, "platform", "win32")
+    monkeypatch.setattr(
+        hud.ctypes, "windll", SimpleNamespace(user32=user32), raising=False
+    )
+    overlay = Overlay()
+    overlay._root = FakeRoot()
+    overlay._position = lambda: None
+    overlay._show()
+    overlay._hide()
+    assert user32.shown == [("pos", 0x0010), ("show", 0)]
+    assert "deiconify" not in overlay._root.calls
+    assert "withdraw" not in overlay._root.calls
+
+
+class FakeCanvas:
+    def __init__(self):
+        self.fonts = []
+        self.scaled = []
+
+    def create_text(self, *a, **k):
+        self.fonts.append(k["font"])
+
+    def scale(self, *a):
+        self.scaled.append(a)
+
+    def create_rectangle(self, *a, **k):
+        pass
+
+    def delete(self, *a):
+        pass
+
+
+def test_text_is_sized_in_pixels_so_it_scales_with_the_pill():
+    overlay = Overlay()
+    overlay._canvas = FakeCanvas()
+    overlay._scale = 2.0
+    overlay._draw()
+    assert overlay._canvas.fonts == [("Consolas", -22, "bold")]
+    assert overlay._canvas.scaled == [("all", 0, 0, 2.0, 2.0)]
+
+
+def test_the_pill_moves_to_the_monitor_where_the_next_dictation_starts():
+    overlay = Overlay()
+    moves = []
+    overlay._position = lambda: moves.append(overlay._state.phase)
+    overlay._draw = lambda: None
+    overlay._schedule_hide = lambda: None
+    overlay._visible = True
+    overlay._state = OverlayState(phase=hud.INSERTED)
+    overlay.post_phase(hud.LISTENING)
+    overlay._drain()
+    overlay.post_level(0.5)
+    overlay._drain()
+    assert moves == [hud.LISTENING]
+
+
+def test_a_hud_that_is_off_is_not_mapped_until_it_is_turned_on():
+    wanted = [False]
+    mapped = []
+    overlay = Overlay(enabled=lambda: wanted[0])
+    overlay._hide = lambda: None
+
+    def prepare():
+        overlay._needs_preparing = False
+        mapped.append(True)
+
+    overlay._prepare_hidden_window = prepare
+    overlay._needs_preparing = True
+    overlay._drain()
+    assert mapped == []
+    wanted[0] = True
+    overlay._drain()
+    overlay._drain()
+    assert mapped == [True]
