@@ -904,6 +904,11 @@ function showError(result, target) {
   return true;
 }
 
+function applySaved(result) {
+  if (!result.error) return applyState(result);
+  return refreshState().then(() => showError(result));
+}
+
 function showSettingsError(result, message) {
   if (!result.error) return false;
   const target = message || $("settings-message");
@@ -2064,7 +2069,7 @@ $("setup").onsubmit = (event) => {
   });
 };
 
-$("stop-btn").onclick = () => post("/api/stop").then(applyState);
+$("stop-btn").onclick = () => post("/api/stop").then(applySaved);
 
 $("discard-btn").onclick = () => {
   if (!window.confirm("Discard this meeting without saving the transcript? This can't be undone.")) return;
@@ -2079,7 +2084,7 @@ $("finalize-btn").onclick = () => {
     if (select && select.value) guestProfiles[input.dataset.guest] = { speaker_id: select.value };
     else if (name) guestProfiles[input.dataset.guest] = { name };
   });
-  post("/api/finalize", { guest_profiles: guestProfiles }).then(applyState);
+  post("/api/finalize", { guest_profiles: guestProfiles }).then(applySaved);
 };
 
 function attachTabComplete(input, getNames) {

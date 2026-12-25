@@ -1,9 +1,12 @@
 import math
+from datetime import datetime
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from oat_notes.attribution import Speaker
+from oat_notes.output import MeetingLog
 from oat_notes.pipeline import ProfileLearningUpdate
 from oat_notes.session import Session
 from oat_notes.types import Channel, TranscriptSegment
@@ -801,3 +804,29 @@ def test_a_line_can_be_put_back_to_unknown():
 
     assert session.assign_line(4, None) is None
     assert relabelled == [(4, "Unknown")]
+
+
+def test_a_save_that_failed_is_tried_again_without_cleaning_up_twice(tmp_path, monkeypatch):
+    log = MeetingLog(label_channels=False)
+    for start, text in enumerate(["um", "helo", "there"]):
+        log.add(TranscriptSegment(text, Channel.MIC, float(start), start + 1.0))
+    session = bare_session()
+    session.log = log
+    session._saved = False
+    session._cleanup = SimpleNamespace(results=lambda: {0: None, 1: "hello"})
+    session._started_at = datetime(2026, 7, 9, 14, 30)
+    session._options = SimpleNamespace(
+        save_file=True, out_dir=tmp_path, meeting_name="meeting"
+    )
+
+    def refuse(descriptor):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("oat_notes.output.os.fsync", refuse)
+        with pytest.raises(OSError):
+            session.save()
+
+    saved = session.save()
+    assert saved.read_text(encoding="utf-8") == "[00:00:01] hello\n[00:00:02] there\n"
+    assert session.save() is None

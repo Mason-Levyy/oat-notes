@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import TextIO
 
 from .types import Channel, TranscriptSegment
 
@@ -26,12 +28,21 @@ def _stem_for(started_at: datetime, name: str) -> str:
     return f"{slugify(name)}_{started_at:%Y-%m-%d_%H%M}"
 
 
+def _force_to_disk(handle: TextIO) -> None:
+    """``flush`` only hands the text to the operating system, which a power
+    cut can still lose; ``fsync`` waits until the drive has it."""
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
 class TranscriptJournal:
     """Append-only crash-safety log for one meeting. Each finalized line is
-    flushed to disk as it lands so a crash or power loss keeps whatever was
+    forced to disk as it lands so a crash or power loss keeps whatever was
     said; the file is deleted on a clean save. Written from both the
     transcription worker (lines) and the UI thread (notes), so appends are
-    locked."""
+    locked. A drive that refuses a write must not end the meeting: the lines
+    are still in memory, so the failure is logged and the next append tries
+    again."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -40,17 +51,23 @@ class TranscriptJournal:
 
     def append(self, line: str) -> None:
         with self._lock:
-            if self._handle is None:
-                self._path.parent.mkdir(parents=True, exist_ok=True)
-                self._handle = self._path.open("a", encoding="utf-8")
-            self._handle.write(line + "\n")
-            self._handle.flush()
+            try:
+                if self._handle is None:
+                    self._path.parent.mkdir(parents=True, exist_ok=True)
+                    self._handle = self._path.open("a", encoding="utf-8")
+                self._handle.write(line + "\n")
+                _force_to_disk(self._handle)
+            except OSError as error:
+                log.warning("a line is only in memory, a crash would lose it: %s", error)
 
     def close(self, delete: bool = False) -> None:
         with self._lock:
-            if self._handle is not None:
-                self._handle.close()
-                self._handle = None
+            handle, self._handle = self._handle, None
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError as error:
+                    log.warning("the crash-safety journal did not close cleanly: %s", error)
             if delete:
                 self._path.unlink(missing_ok=True)
 
@@ -200,9 +217,11 @@ class MeetingLog:
     def save(
         self, directory: Path, started_at: datetime, name: str = "meeting"
     ) -> Path:
+        """Write the transcript beside its final name and swap it in, so a
+        failed write never leaves half a transcript, then drop the journal."""
         directory.mkdir(parents=True, exist_ok=True)
-        stem = _stem_for(started_at, name)
-        path = directory / f"{stem}.txt"
+        path = directory / f"{_stem_for(started_at, name)}.txt"
+        unfinished = path.with_name(path.name + ".tmp")
         with self._lock:
             entries = [
                 (segment.start, line_for(segment, self._label_channels))
@@ -213,7 +232,13 @@ class MeetingLog:
             ]
         entries.sort(key=lambda entry: entry[0])
         lines = [line for _, line in entries]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with unfinished.open("w", encoding="utf-8") as transcript:
+            transcript.write("\n".join(lines) + "\n")
+            _force_to_disk(transcript)
+        os.replace(unfinished, path)
         if self._journal is not None:
-            self._journal.close(delete=True)
+            try:
+                self._journal.close(delete=True)
+            except OSError as error:
+                log.warning("transcript saved, but its journal was not deleted: %s", error)
         return path

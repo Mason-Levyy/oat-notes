@@ -227,6 +227,31 @@ def test_stop_without_discard_still_offers_backfill_for_a_guest_who_spoke():
     assert status["pending_backfill"] == ["Guest 1"]
 
 
+@pytest.mark.parametrize("named_guests", [False, True])
+def test_a_failed_save_keeps_the_meeting_so_it_can_be_saved_again(named_guests):
+    state = AppState(Config(), transcriber=None)
+    session = FakeSession(guest_has_spoken=named_guests)
+    working_save = session.save
+
+    def refuse(renames=None):
+        raise OSError(28, "No space left on device")
+
+    session.save = refuse
+    state.session = session
+    if named_guests:
+        meeting.stop_session(state, {})
+    with pytest.raises(ApiError, match="No space left on device"):
+        if named_guests:
+            meeting.finalize(state, {})
+        else:
+            meeting.stop_session(state, {})
+    assert state.awaiting_backfill is session
+
+    session.save = working_save
+    assert meeting.finalize(state, {})["last_saved"] == "fake.txt"
+    assert state.awaiting_backfill is None
+
+
 def test_switch_without_session_is_harmless():
     state = AppState(Config(), transcriber=None)
     status = meeting.switch_speaker(state, {"index": 2})
