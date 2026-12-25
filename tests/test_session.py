@@ -830,3 +830,17 @@ def test_a_save_that_failed_is_tried_again_without_cleaning_up_twice(tmp_path, m
     saved = session.save()
     assert saved.read_text(encoding="utf-8") == "[00:00:01] hello\n[00:00:02] there\n"
     assert session.save() is None
+
+
+def test_the_raw_line_is_shown_before_cleanup_sees_it():
+    session = bare_session()
+    order = []
+    session._manual_override_pending = {}
+    session._label_channels = False
+    session.log = MeetingLog(label_channels=False)
+    session._events = SimpleNamespace(on_segment=lambda *args: order.append("shown"))
+    session._cleanup = SimpleNamespace(submit=lambda *args: order.append("cleanup"))
+
+    session._handle_segment(TranscriptSegment("um hi", Channel.MIC, 0.0, 1.0), 0.1)
+
+    assert order == ["shown", "cleanup"]

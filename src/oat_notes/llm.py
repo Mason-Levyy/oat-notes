@@ -4,12 +4,15 @@ Transcript cleanup and dictation formatting want the same small instruct
 model, and loading it twice would cost about a gigabyte and a second cold
 start. The lock is what makes sharing safe: ``start_chat``/``finish_chat``
 mutate pipeline state, so two threads generating at once would splice each
-other's conversations together.
+other's conversations together. Someone is waiting on a dictation and
+nobody is waiting on cleanup, so foreground calls go first.
 """
 
 from __future__ import annotations
 
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from .config import Config
 from .models import (
@@ -18,6 +21,47 @@ from .models import (
     openvino_model_cached,
     resolve_openvino_model,
 )
+
+MAX_FOREGROUND_STREAK = 4
+
+
+class PriorityLock:
+    """A lock that serves foreground holders before background ones. After
+    ``MAX_FOREGROUND_STREAK`` in a row a waiting background holder gets a
+    turn, so neither side starves."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._held = False
+        self._waiting = {False: 0, True: 0}
+        self._streak = 0
+
+    @contextmanager
+    def hold(self, background: bool) -> Iterator[None]:
+        with self._changed:
+            self._waiting[background] += 1
+            try:
+                self._changed.wait_for(lambda: self._may_enter(background))
+            finally:
+                self._waiting[background] -= 1
+                self._changed.notify_all()
+            self._held = True
+            overtaking = not background and self._waiting[True]
+            self._streak = self._streak + 1 if overtaking else 0
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._held = False
+                self._changed.notify_all()
+
+    def _may_enter(self, background: bool) -> bool:
+        if self._held:
+            return False
+        background_is_owed = self._streak >= MAX_FOREGROUND_STREAK
+        if background:
+            return background_is_owed or not self._waiting[False]
+        return not (background_is_owed and self._waiting[True])
 
 
 class LlmEngine:
@@ -34,7 +78,7 @@ class LlmEngine:
 
         model_dir = resolve_openvino_model(model, offline)
         self.model = model
-        self._lock = threading.Lock()
+        self._lock = PriorityLock()
         cache_dir = str(openvino_cache_dir())
         self._pipeline, self.device = load_on_device_or_fall_back(
             lambda chosen: openvino_genai.LLMPipeline(
@@ -48,10 +92,16 @@ class LlmEngine:
     def from_config(cls, config: Config) -> LlmEngine:
         return cls(config.cleanup_model, config.cleanup_device, config.offline)
 
-    def generate(self, system_prompt: str, prompt: str, max_new_tokens: int) -> str:
+    def generate(
+        self,
+        system_prompt: str,
+        prompt: str,
+        max_new_tokens: int,
+        background: bool = False,
+    ) -> str:
         """Greedy single-turn generation. Each call is its own conversation,
         so no state carries between a cleanup line and a dictation."""
-        with self._lock:
+        with self._lock.hold(background):
             self._pipeline.start_chat(system_prompt)
             try:
                 output = self._pipeline.generate(

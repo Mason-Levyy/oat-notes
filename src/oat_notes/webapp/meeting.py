@@ -172,6 +172,8 @@ def stop_session(state: AppState, body: Body) -> dict:
 
 
 def _drain_and_save(state: AppState, session: Session, discard: bool) -> None:
+    if discard:
+        session.cancel_cleanup()
     try:
         session.stop()
     except Exception as error:

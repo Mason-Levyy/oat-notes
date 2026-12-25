@@ -179,3 +179,19 @@ def test_the_exit_backstop_is_armed_only_after_the_meeting_is_saved(monkeypatch)
 
     bootstrap.shut_down(state, Quiet(), Quiet(), Quiet(), Quiet())
     assert order == ["saved", "backstop"]
+
+
+def test_a_second_rewrite_still_shows_what_was_heard():
+    state = ready_state()
+    bridge = SessionBridge(state)
+    subscriber = state.hub.subscribe()
+    heard = "Um, we, you know, ship Friday."
+    bridge.on_segment(TranscriptSegment(heard, Channel.MIC, 0.0, 1.0), "", 0.0, 0)
+    subscriber.get_nowait()
+
+    bridge.on_line_cleaned(0, "We, you know, ship Friday.")
+    bridge.on_line_cleaned(0, "We ship Friday.")
+
+    updates = [subscriber.get_nowait(), subscriber.get_nowait()]
+    assert [update["original"] for update in updates] == [heard, heard]
+    assert updates[1]["text"] == "We ship Friday."

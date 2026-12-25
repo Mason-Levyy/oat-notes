@@ -73,9 +73,9 @@ class SessionBridge:
         change = self._lines.update(line_id, text=text)
         if change is not None:
             before, updated = change
-            self._state.hub.publish(
-                {"type": "line_update", **updated, "original": before["text"]}
-            )
+            heard = before.get("original", before["text"])
+            self._lines.update(line_id, original=heard)
+            self._state.hub.publish({"type": "line_update", **updated, "original": heard})
 
     def on_line_relabelled(self, line_id: int, name: str, index: int, score: float) -> None:
         self.relabel(line_id, name, index, "auto", score)

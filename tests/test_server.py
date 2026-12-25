@@ -45,6 +45,9 @@ class FakeSession:
     def stop(self):
         self.stopped = True
 
+    def cancel_cleanup(self):
+        self.cleanup_cancelled = True
+
     def discard(self):
         self.discarded = True
 
@@ -209,6 +212,7 @@ def test_stop_with_discard_skips_save_and_backfill():
 
     assert session.stopped is True
     assert session.discarded is True
+    assert session.cleanup_cancelled is True
     assert session.saved_calls == []
     assert state.awaiting_backfill is None
     assert state.last_saved is None
