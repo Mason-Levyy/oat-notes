@@ -10,6 +10,8 @@ authors = [
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "faster-whisper>=1.1",
+    "huggingface-hub>=1.23,<2",
+    "onnxruntime>=1.27,<2",
     "pyaudiowpatch>=0.2.12",
     "numpy>=1.26",
     "pynput>=1.8.2",

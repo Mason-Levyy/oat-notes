@@ -371,6 +371,12 @@ def test_the_transcription_model_is_pickable_from_settings():
     assert HTML.index('id="whisper-model-grid"') < HTML.index('id="dictation-form"')
 
 
+def test_the_model_picker_is_disabled_on_the_openvino_backend():
+    assert 'state.backend === "openvino"' in HTML
+    assert "state.transcription_model" in HTML
+    assert "THE MODEL CHOICE DOES NOT APPLY TO THE OPENVINO BACKEND" in HTML
+
+
 def test_naming_a_guest_in_the_roster_also_identifies_them():
     assert "function speakerEditor(" in HTML
     assert "let editingSpeaker = null;" in HTML

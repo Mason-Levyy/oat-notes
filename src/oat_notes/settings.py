@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
+import os
+import shutil
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .log import error_kind
 from .paths import app_data_dir
 
 log = logging.getLogger(__name__)
@@ -97,6 +100,35 @@ def _chords_collide(
     return key is None or other_key is None or key == other_key
 
 
+def _tap_ms(value: Any) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError("dictation_tap_ms must be a whole number of milliseconds")
+    if not MIN_TAP_MS <= value <= MAX_TAP_MS:
+        raise ValueError(f"dictation_tap_ms must be between {MIN_TAP_MS} and {MAX_TAP_MS}")
+    return value
+
+
+FIELD_PARSERS: dict[str, Callable[[Any], Any]] = {
+    "hotkey_modifiers": normalize_modifiers,
+    "whisper_model": lambda value: _choice(value, WHISPER_MODELS, "whisper_model"),
+    "dictation_enabled": lambda value: _flag(value, "dictation_enabled"),
+    "dictation_modifiers": normalize_modifiers,
+    "dictation_email_modifiers": lambda value: normalize_modifiers(value, allow_empty=True),
+    "dictation_replay_modifiers": lambda value: normalize_modifiers(value, allow_empty=True),
+    "dictation_tap_ms": _tap_ms,
+    "dictation_email_detection": lambda value: _flag(value, "dictation_email_detection"),
+    "dictation_restore_clipboard": lambda value: _flag(
+        value, "dictation_restore_clipboard"
+    ),
+    "dictation_spoken_punctuation": lambda value: _flag(
+        value, "dictation_spoken_punctuation"
+    ),
+    "dictation_vocabulary": normalize_vocabulary,
+    "overlay_enabled": lambda value: _flag(value, "overlay_enabled"),
+}
+INVALID_FILE_NAME = "settings.invalid.json"
+
+
 @dataclass(frozen=True)
 class AppSettings:
     hotkey_modifiers: tuple[str, ...] = ("ctrl", "alt")
@@ -116,48 +148,45 @@ class AppSettings:
     def from_dict(cls, payload: Mapping[str, Any]) -> AppSettings:
         if not isinstance(payload, dict):
             raise ValueError("settings must be an object")
-        defaults = cls()
-
-        def pick(name: str):
-            return payload.get(name, getattr(defaults, name))
-
-        tap_ms = pick("dictation_tap_ms")
-        if not isinstance(tap_ms, int) or isinstance(tap_ms, bool):
-            raise ValueError("dictation_tap_ms must be a whole number of milliseconds")
-        if not MIN_TAP_MS <= tap_ms <= MAX_TAP_MS:
-            raise ValueError(
-                f"dictation_tap_ms must be between {MIN_TAP_MS} and {MAX_TAP_MS}"
-            )
-        settings = cls(
-            hotkey_modifiers=normalize_modifiers(pick("hotkey_modifiers")),
-            whisper_model=_choice(
-                pick("whisper_model"), WHISPER_MODELS, "whisper_model"
-            ),
-            dictation_enabled=_flag(pick("dictation_enabled"), "dictation_enabled"),
-            dictation_modifiers=normalize_modifiers(pick("dictation_modifiers")),
-            dictation_email_modifiers=normalize_modifiers(
-                pick("dictation_email_modifiers"), allow_empty=True
-            ),
-            dictation_replay_modifiers=normalize_modifiers(
-                pick("dictation_replay_modifiers"), allow_empty=True
-            ),
-            dictation_tap_ms=tap_ms,
-            dictation_email_detection=_flag(
-                pick("dictation_email_detection"), "dictation_email_detection"
-            ),
-            dictation_restore_clipboard=_flag(
-                pick("dictation_restore_clipboard"), "dictation_restore_clipboard"
-            ),
-            dictation_spoken_punctuation=_flag(
-                pick("dictation_spoken_punctuation"), "dictation_spoken_punctuation"
-            ),
-            dictation_vocabulary=normalize_vocabulary(pick("dictation_vocabulary")),
-            overlay_enabled=_flag(pick("overlay_enabled"), "overlay_enabled"),
-        )
+        values = {
+            name: parse(payload[name])
+            for name, parse in FIELD_PARSERS.items()
+            if name in payload
+        }
+        settings = cls(**values)
         settings._check_chords()
         return settings
 
+    @classmethod
+    def from_partial(cls, payload: Any) -> tuple[AppSettings, list[str]]:
+        """Keep every field that validates and fall back to the default for the
+        rest. Returns the settings and the names of the fields that were
+        rejected. A chord clash rejects only the chords involved in it."""
+        if not isinstance(payload, dict):
+            raise ValueError("settings must be an object")
+        values: dict[str, Any] = {}
+        rejected: list[str] = []
+        for name, parse in FIELD_PARSERS.items():
+            if name not in payload:
+                continue
+            try:
+                values[name] = parse(payload[name])
+            except ValueError:
+                rejected.append(name)
+        settings = cls(**values)
+        while clash := settings._chord_clash():
+            for name in clash[0]:
+                if name in values:
+                    del values[name]
+                    rejected.append(name)
+            settings = cls(**values)
+        return settings, rejected
+
     def _check_chords(self) -> None:
+        if clash := self._chord_clash():
+            raise ValueError(clash[1])
+
+    def _chord_clash(self) -> tuple[tuple[str, str], str] | None:
         """Two bindings that resolve to the same keystroke make one of them
         unreachable.
 
@@ -166,26 +195,37 @@ class AppSettings:
         modifiers alone, so they may not share modifiers with anything.
         """
         chords = [
-            ("the speaker-switch hotkey", self.hotkey_modifiers, DIGIT_KEY),
-            ("the dictation hotkey", self.dictation_modifiers, None),
+            ("hotkey_modifiers", "the speaker-switch hotkey", self.hotkey_modifiers, DIGIT_KEY),
+            ("dictation_modifiers", "the dictation hotkey", self.dictation_modifiers, None),
         ]
         if self.dictation_email_modifiers:
             chords.append(
-                ("the email dictation hotkey", self.dictation_email_modifiers, None)
+                (
+                    "dictation_email_modifiers",
+                    "the email dictation hotkey",
+                    self.dictation_email_modifiers,
+                    None,
+                )
             )
         if self.dictation_replay_modifiers:
             chords.append(
-                ("the replay hotkey", self.dictation_replay_modifiers, REPLAY_KEY)
+                (
+                    "dictation_replay_modifiers",
+                    "the replay hotkey",
+                    self.dictation_replay_modifiers,
+                    REPLAY_KEY,
+                )
             )
 
-        for index, (name, modifiers, key) in enumerate(chords):
-            for other_name, other_modifiers, other_key in chords[:index]:
+        for index, (field, name, modifiers, key) in enumerate(chords):
+            for other_field, other_name, other_modifiers, other_key in chords[:index]:
                 if not _chords_collide((modifiers, key), (other_modifiers, other_key)):
                     continue
-                raise ValueError(
+                return (field, other_field), (
                     f"{name} and {other_name} would both be"
                     f" {modifier_label(modifiers)} — choose different modifiers"
                 )
+        return None
 
     def merged(self, payload: Mapping[str, Any]) -> AppSettings:
         """Apply a partial update. The settings page saves one card at a time,
@@ -245,22 +285,45 @@ class AppSettings:
 class SettingsStore:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or (app_data_dir() / "settings.json")
+        self._copy_owed = False
 
     def load(self) -> AppSettings:
+        """Defaults for anything unusable. A file with a rejected field or no
+        usable content is copied aside first, so the next save cannot silently
+        replace what the user wrote."""
         try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-            return AppSettings.from_dict(payload)
+            payload = json.loads(self.path.read_bytes().decode("utf-8-sig"))
+            settings, rejected = AppSettings.from_partial(payload)
         except FileNotFoundError:
             return AppSettings()
-        except (OSError, ValueError, TypeError) as error:
-            log.warning("ignoring invalid settings file: %s", error)
+        except (OSError, TypeError, ValueError) as error:
+            log.warning("ignoring settings file: %s", error_kind(error))
+            self._copy_owed = not self._keep_copy()
             return AppSettings()
+        if rejected:
+            log.warning("ignoring invalid settings: %s", ", ".join(rejected))
+            self._copy_owed = not self._keep_copy()
+        return settings
+
+    def _keep_copy(self) -> bool:
+        try:
+            shutil.copyfile(self.path, self.path.with_name(INVALID_FILE_NAME))
+        except OSError as error:
+            log.warning("could not keep a copy of the settings file: %s", error_kind(error))
+            return False
+        return True
 
     def save(self, settings: AppSettings) -> None:
+        """Raises ``OSError`` rather than replace a file that could not be used
+        and has not been copied aside."""
+        if self._copy_owed and self.path.exists():
+            if not self._keep_copy():
+                raise OSError("the old settings file cannot be copied, so it was left alone")
+            self._copy_owed = False
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(settings.to_dict(), indent=2) + "\n",
-            encoding="utf-8",
-        )
+        with temporary.open("w", encoding="utf-8") as handle:
+            handle.write(json.dumps(settings.to_dict(), indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         temporary.replace(self.path)

@@ -175,7 +175,7 @@ def test_the_exit_backstop_is_armed_only_after_the_meeting_is_saved(monkeypatch)
         def release(self):
             pass
 
-        stop = shutdown = release
+        stop = shutdown = server_close = release
 
     bootstrap.shut_down(state, Quiet(), Quiet(), Quiet(), Quiet())
     assert order == ["saved", "backstop"]

@@ -176,6 +176,8 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError as error:
             raise ApiError("Content-Length must be a number", HTTPStatus.BAD_REQUEST) from error
+        if length < 0:
+            raise ApiError("Content-Length must not be negative", HTTPStatus.BAD_REQUEST)
         if length > MAX_BODY_BYTES:
             raise ApiError("request body is too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
         try:

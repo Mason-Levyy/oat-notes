@@ -674,3 +674,49 @@ mergeSpeaker({ index: 0, id: "a", name: "Guest 1", profile_state: "ready" });
         + report('state.speakers[0].name === "Priya"',
                  'state.speakers[0].profile_state === "ready"', 'saved.profile_state === "ready"')
     )
+
+
+def test_a_fixed_model_still_shows_that_it_is_loading_or_failed():
+    check(
+        """
+const message = {};
+const $ = (id) => (id === "model-message" ? message : { appendChild() {} });
+const escapeHtml = String;
+const state = { backend: "openvino", transcription_model: "m on NPU", settings: {} };
+"""
+        + function_source("drawModelSettings")
+        + """
+const shown = (status) => { state.model_status = status; drawModelSettings(); return message.textContent; };
+"""
+        + report(
+            'shown("loading") === "LOADING MODEL…"',
+            'shown("error") === "MODEL FAILED TO LOAD"',
+            'shown("ready").startsWith("RUNNING M ON NPU")',
+            '!shown("ready").includes("CPU BACKEND")',
+        )
+    )
+
+
+@node
+def test_a_model_given_on_the_command_line_is_the_one_named_ready():
+    check(
+        """
+const message = {};
+const $ = (id) => (id === "model-message" ? message : { appendChild() {} });
+const escapeHtml = String;
+const state = { backend: "faster_whisper", model_status: "ready",
+  transcription_model: "medium.en", settings: { whisper_model: "small.en" } };
+"""
+        + function_source("drawModelSettings")
+        + """
+drawModelSettings();
+const overridden = message.textContent;
+state.transcription_model = "small.en";
+drawModelSettings();
+"""
+        + report(
+            'overridden.startsWith("RUNNING MEDIUM.EN")',
+            'overridden.includes("--MODEL")',
+            'message.textContent === "SMALL.EN READY"',
+        )
+    )

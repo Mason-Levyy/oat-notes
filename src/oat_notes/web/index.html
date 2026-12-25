@@ -1646,6 +1646,7 @@ function drawModelSettings() {
   const settings = state.settings || {};
   const models = settings.whisper_models || [];
   const chosen = settings.whisper_model;
+  const fixed = state.backend === "openvino";
   const grid = $("whisper-model-grid");
   grid.innerHTML = "";
   models.forEach((model) => {
@@ -1654,13 +1655,16 @@ function drawModelSettings() {
     option.innerHTML =
       `<input type="radio" name="whisper-model" value="${escapeHtml(model.name)}"` +
       ` data-focus="model-${escapeHtml(model.name)}"` +
-      `${model.name === chosen ? " checked" : ""}${state.recording || state.saving ? " disabled" : ""}>` +
+      `${model.name === chosen ? " checked" : ""}${state.recording || state.saving || fixed ? " disabled" : ""}>` +
       `<span>${escapeHtml(model.name.toUpperCase())}<br>${escapeHtml(model.label.toUpperCase())}</span>`;
     option.querySelector("input").onchange = () => saveModel(model.name);
     grid.appendChild(option);
   });
   const message = $("model-message");
-  if (state.recording) {
+  if (fixed && state.model_status === "ready") {
+    message.textContent = `RUNNING ${String(state.transcription_model || "").toUpperCase()}. THE MODEL CHOICE DOES NOT APPLY TO THE OPENVINO BACKEND.`;
+    message.className = "settings-message pixel";
+  } else if (state.recording && !fixed) {
     message.textContent = "END THE MEETING TO CHANGE THE MODEL";
     message.className = "settings-message pixel";
   } else if (state.model_status === "loading") {
@@ -1669,6 +1673,9 @@ function drawModelSettings() {
   } else if (state.model_status === "error") {
     message.textContent = (state.model_error || "MODEL FAILED TO LOAD").toUpperCase();
     message.className = "settings-message pixel error";
+  } else if (state.transcription_model && state.transcription_model !== chosen) {
+    message.textContent = `RUNNING ${String(state.transcription_model).toUpperCase()}, SET BY --MODEL FOR THIS RUN`;
+    message.className = "settings-message pixel";
   } else {
     message.textContent = `${String(chosen || "").toUpperCase()} READY`;
     message.className = "settings-message pixel saved";
@@ -2550,7 +2557,8 @@ function applyState(s) {
   }
   if (s.recording) renderPlayers();
   const settingsKey = JSON.stringify([state.settings, state.library, state.recording, state.saving,
-    state.model_status, state.model_error, state.speaker_model_status, state.enrollment]);
+    state.model_status, state.model_error, state.speaker_model_status, state.enrollment,
+    state.backend, state.transcription_model]);
   if (settingsKey !== renderedSettings) {
     renderedSettings = settingsKey;
     renderSettings();

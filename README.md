@@ -7,7 +7,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="license: MIT"></a>
 </p>
 
-Live meeting transcription and system-wide dictation for Windows, entirely on-device. Captures audio via WASAPI, chunks it with Silero VAD at natural pauses, and transcribes with faster-whisper — all local, no cloud.
+Live meeting transcription and system-wide dictation for Windows, entirely on-device. Captures audio via WASAPI, chunks it with Silero VAD at natural pauses, and transcribes with Whisper (faster-whisper in a development checkout, OpenVINO in the installed app) — all local, no cloud.
 
 It also does **dictation**: hold Ctrl+Win anywhere in Windows, speak, and the cleaned text is inserted into whatever has focus — with automatic email formatting. See [Dictation](#dictation).
 
@@ -34,12 +34,16 @@ Python 3.12 and uv installs it when needed.
    uv sync
    ```
 
-   To use Intel OpenVINO acceleration (NPU or GPU), install that optional
-   extra instead:
+   Transcript cleanup and email formatting run on a local language model that
+   needs the OpenVINO extra. For the full feature set, install it as well
+   (this is also how the installed app is built):
 
    ```powershell
    uv sync --extra openvino
    ```
+
+   Without the extra, the transcription model still works, but cleanup is
+   reported as unavailable and dictated emails are not reformatted.
 
 3. Start the local meeting UI:
 
@@ -48,8 +52,9 @@ Python 3.12 and uv installs it when needed.
    ```
 
    Open `http://127.0.0.1:8737` if the browser does not open automatically.
-   The first start downloads the transcription model (a few hundred MB), so
-   wait for the model to report ready before starting a meeting.
+   The first start downloads the transcription model, and the cleanup model
+   when cleanup is on, so wait for the model to report ready before starting
+   a meeting.
 
 4. In the UI, name the meeting, add people or a saved group to the roster, and
    select **START MEETING**. Use a headset during calls: your microphone is
@@ -57,7 +62,8 @@ Python 3.12 and uv installs it when needed.
    microphone from duplicating other participants' speech.
 
 5. Select a speaker by clicking their roster row or using **Ctrl+Alt+1** through
-   **Ctrl+Alt+9**. End the meeting to write the transcript. Development runs
+   **Ctrl+Alt+9**. END MEETING writes the named `.txt` and shows the path. If a
+   guest spoke, name the guests first and select SAVE TRANSCRIPT. Development runs
    save to `./transcripts` by default; the installed app saves to
    `Documents\Oat Notes`.
 
@@ -73,7 +79,9 @@ uv run oat-notes --no-loopback
 ```
 
 `--no-loopback` records only the microphone. This is useful for in-person
-meetings or when a virtual audio device is already mixing all sources.
+meetings or when a virtual audio device is already mixing all sources. The
+three device flags also work with `--ui`, where `--device-index` sets the
+microphone for meetings, dictation and voice samples.
 
 ## Web UI
 
@@ -83,10 +91,17 @@ uv run oat-notes --ui
 
 Opens `http://127.0.0.1:8737`: name the meeting, build the roster from saved people or groups, START MEETING, and the transcript streams onto the screen live. New people are gray until they have five seconds of usable enrollment speech. A manual speaker press starts a one-time, source-specific profile sample: it waits for three seconds of detected speech within ten seconds, then saves one quality-checked embedding. Voice embedding and transcription run locally in parallel on separate model instances; ready profiles are checked in overlapping 1-second windows about every 0.15 seconds, with two consecutive matches required before the live speaker changes. Once a match is confirmed the transcript cuts to that speaker immediately, rather than waiting for a pause or the 15-second chunk cap — including the first identification on a channel, since people answering each other leave no pause to split on.
 
-The **Settings** tab holds the transcription model, the local speaker directory
-and reusable groups. Transcription defaults to `small.en`; `distil-small.en` is
-faster and `medium.en` copes better with accents, and the choice applies to the
-next meeting. `--model` overrides it for one run. Groups remember order but stay editable per meeting. Someone unexpected joins? Click `+ GUEST`, then link the Guest to an existing profile or create a new saved person during backfill. END MEETING writes the named `.txt` and shows the path. `--port` and `--no-browser` are available.
+The **Settings** tab holds the shortcuts, the transcription model, dictation, the
+local speaker directory and reusable groups. On the CPU backend, transcription
+defaults to `small.en`; `distil-small.en` is faster and `medium.en` copes better
+with accents, and the choice applies to the next meeting. `--model` overrides it
+for one run. The installed app uses OpenVINO's fixed `whisper-small.en` on the
+NPU instead, so its model picker is disabled and the page names the model that
+is running. Groups remember order but stay editable per meeting. Someone
+unexpected joins? Click `+ GUEST`, then link the Guest to an existing profile or
+create a new saved person during backfill. END MEETING writes the named `.txt`
+and shows the path. If a guest spoke, name the guests first and select SAVE
+TRANSCRIPT. `--port` and `--no-browser` are available.
 
 ## Dictation
 
@@ -96,36 +111,48 @@ level and what stage it's at; it never takes focus, so the text always lands in
 the window you were typing in.
 
 - **Hold** to talk, or **tap** to latch recording on until you tap again.
-  **Esc** cancels without inserting. `--activation` equivalents live in Settings.
+  **Esc** cancels without inserting.
+- **Ctrl+Alt+Z** inserts the last dictation again, wherever the cursor is now.
+  Use it when the target window lost focus and the text was kept instead of
+  pasted. Settings → **SHORTCUTS** changes it.
 - **Cleanup is deterministic and instant** by default — filler words, stutters,
   spoken `new line`/`new paragraph`, and your own vocabulary substitutions.
   Whisper already punctuates, so no model runs on the common path. Speech is
-  transcribed in fragments while you talk; each fragment hears the words
-  before it, and the length of the pause between them decides whether a
-  boundary is a breath or a full stop, so a sentence never ends mid-thought.
+  transcribed in fragments while you talk, and the length of the pause between
+  them decides whether a boundary is a breath or a full stop. On CPU and GPU
+  each fragment also hears the words before it.
 - **Emails are detected and reformatted.** Text that opens with a salutation and
   reads like a message ("Hey Sarah, following up on…") is rewritten into a
   greeting, paragraphs and a sign-off by the local LLM. A free heuristic decides
   the clear cases; only genuinely ambiguous text costs a model call.
-  **Ctrl+Shift+Win** forces email formatting regardless.
+  **Ctrl+Shift+Win** forces email formatting regardless, but only when the
+  language model is loaded: without the OpenVINO extra, or when started with
+  `--no-cleanup`, dictation is inserted as plain cleaned text.
 - **Vocabulary** is the setting worth filling in first. Whisper is reliable on
-  ordinary English and hopeless on colleague and product names. The written
-  forms are also handed to Whisper as hotwords, so names are usually right
-  before the substitution ever runs.
+  ordinary English and hopeless on colleague and product names. On CPU and GPU
+  the written forms are also handed to Whisper as hotwords; on the NPU only the
+  substitution applies. Meetings use the vocabulary too.
 
 Everything runs on this machine. Dictated text goes to the target window and
 nowhere else — the clipboard write is even marked excluded from Win+V history
 and cloud clipboard sync.
 
-Settings → **DICTATION** changes the chords, activation style, insertion method
-(paste or simulated typing), sign-off name and vocabulary. Installing with the
-*Start with Windows* option adds a `--background` startup shortcut; launching
-the app again while it's running opens the UI on that instance.
+Settings → **SHORTCUTS** changes the chords. Settings → **DICTATION** turns
+email detection, clipboard restore, spoken punctuation and the floating HUD on
+or off, and edits the vocabulary. The HUD setting applies the next time the app
+starts. Dictation always inserts by pasting through
+the clipboard. Installing with the *Start with Windows* option adds a
+`--background` startup shortcut; launching the app again while it's running
+opens the UI on that instance.
 
 Two Windows caveats worth knowing: a non-elevated app cannot send input to an
 elevated window, so dictating into an admin console reports an error instead; and
 chords Windows reserves (Ctrl+Win+D, Ctrl+Win+arrows) cancel the recording
 rather than starting one.
+
+If the text cannot be pasted, for example because the target window lost focus,
+it is kept: use the replay shortcut above, or the HISTORY panel in the UI, which
+lists recent dictations with a copy button.
 
 Only one copy runs at a time. Each instance installs a process-wide keyboard
 hook, so a second one arms on the same chord and dictates everything twice —
@@ -141,7 +168,7 @@ uv run oat-notes --list-devices      # enumerate input devices (loopback endpoin
 uv run oat-notes --device-index 5    # pick a specific mic
 uv run oat-notes --loopback-index 10 # pick a specific loopback endpoint
 uv run oat-notes --seconds 30        # auto-stop (handy for testing)
-uv run oat-notes --speakers "Mason,Sarah,Priya"   # keys 1..N switch
+uv run oat-notes --speakers "Mason,Sarah,Priya"   # Ctrl+Alt+1..N switch
 uv run oat-notes --name "stand-up"          # names the transcript file
 uv run oat-notes --out-dir D:\notes  # transcript folder (default: ./transcripts)
 uv run oat-notes --no-file           # console only, skip the transcript file
@@ -151,9 +178,9 @@ uv run oat-notes --model medium.en   # swap whisper models for this run
 uv run oat-notes --backend openvino  # offload to the Intel NPU (see below)
 uv run oat-notes --backend openvino --ov-device GPU   # or the Arc GPU
 uv run oat-notes --offline           # never touch the network; fails if the model isn't cached yet
-uv run oat-notes --ui --background   # no browser tab; dictation hotkey only
+uv run oat-notes --ui --background   # UI without opening the browser; dictation hotkey stays live
 uv run oat-notes --ui --no-overlay   # no floating dictation HUD
-uv run oat-notes --llm-device GPU    # run the cleanup/formatting LLM on the iGPU
+uv run oat-notes --ui --llm-device GPU  # run the cleanup/formatting LLM on the iGPU
 ```
 
 Output, one line per speech chunk:
@@ -165,18 +192,21 @@ Output, one line per speech chunk:
 
 On exit the session is written to `transcripts/<name>_YYYY-MM-DD_HHMM.txt` (`--name "stand-up"` → `stand-up_…​.txt`), merged across channels and sorted by timestamp — ready to paste into OneNote or Claude for summarization.
 
-`--speakers` accepts a comma-separated roster. In the UI, the saved roster determines stable hotkey slots. **Ctrl+Alt+1..9** by default selects a speaker in the active bank, while **Ctrl+Alt+[** and **Ctrl+Alt+]** page through larger rosters. The Settings tab can change the modifier combination. A manual press is authoritative for the current VAD turn on either audio source, cuts in-flight audio cleanly, and captures a quality-checked profile sample. Automatic low-confidence matches are labeled `Unknown` rather than guessed.
+While a meeting runs, every finished line is also appended to a crash-safety file, `<name>_YYYY-MM-DD_HHMM.partial.txt`, in the same folder. A clean save deletes it. If the app crashes or the machine loses power, the next `--ui` launch using the same folder renames that file to `<name>_YYYY-MM-DD_HHMM_recovered.txt` and the UI reports it as a recovered, unsaved transcript. Recovered files hold the raw lines without the speaker corrections or the cleanup pass.
+
+`--speakers` accepts a comma-separated roster. In the UI, the saved roster determines stable hotkey slots. **Ctrl+Alt+1..9** by default selects a speaker in the active bank, while **Ctrl+Alt+[** and **Ctrl+Alt+]** page through larger rosters. The Settings tab can change the modifier combination. A manual press applies to the turn in progress, or the next one to start within 8 seconds, on whichever audio source speaks first; it cuts in-flight audio cleanly, and captures a quality-checked profile sample. A clear closest match below the confidence bar is shown as a best guess (`Name?`); otherwise the line is `Unknown`. With one person on the roster, their side of the audio is attributed to them.
 
 An `Unknown` line doesn't have to stay that way. Each unnamed turn keeps its
 voice embedding in memory for the meeting, and once a profile firms up the
 worker re-scores them and renames the ones it is now sure about — to a stricter
 bar than live attribution, since it is rewriting a line you have already read.
-Click any transcript line to put it on someone by hand: pick a name from the
+While the meeting is recording, click any transcript line to put it on someone by hand: pick a name from the
 roster, or type a new one and press Enter — that person is saved to the
 library and added to the roster without switching the live speaker. The
 correction is also a lesson: the turn's voice goes into that person's profile
 and any other `Unknown` line it now explains is renamed too. Putting a line
-back to `Unknown` teaches nothing. All corrections reach the saved `.txt`.
+back to `Unknown` teaches nothing and takes back what an earlier correction of that
+line taught. All corrections reach the saved `.txt`.
 
 ## Architecture
 
@@ -184,17 +214,17 @@ back to `Unknown` teaches nothing. All corrections reach the saved `.txt`.
 capture.py    WASAPI capture (pyaudiowpatch); callback only stamps + enqueues
 clock.py      one monotonic session clock — all timestamps stamped at capture
 vad.py        streaming Silero VAD (ONNX model bundled with faster-whisper)
-chunker.py    state machine: split at 0.35s silence, force-split at 15s, drop blips
+chunker.py    state machine: split at 0.35s silence, force-split near 15s at the quietest recent point, drop blips
 transcriber.py  Transcriber ABC + faster-whisper and OpenVINO backends
 models.py     model download/cache resolution shared by whisper and the LLM
 llm.py        one lock-serialized local LLM shared by cleanup and dictation
-cleanup.py    delayed per-line transcript cleanup on top of that LLM
+cleanup.py    filler rules on every line at once, then that LLM for lines that still look disfluent
 pipeline.py   capture → chunker thread → transcription worker → sink, via queues
 attribution.py  switch log + majority-overlap speaker attribution
 speaker_store.py  local SQLite speaker/group directory + embedding centroids
 speaker_id.py  bundled sherpa-onnx embeddings, enrollment, roster matching
 hotkeys.py    one process-wide chord hook: modifier+1..9 and modifier-only chords
-inject.py     Win32 clipboard paste / unicode SendInput into the focused window
+inject.py     clipboard paste into the focused window (Ctrl+V sent with Win32 SendInput)
 overlay.py    frameless, always-on-top, never-focused dictation HUD (tkinter)
 dictation/    recorder (mic → VAD → whisper), formatter (rules + email), controller
 session.py    one meeting: capture + pipeline + attribution + transcript log
@@ -222,9 +252,15 @@ uv run oat-notes --backend openvino               # NPU (default)
 uv run oat-notes --backend openvino --ov-device GPU
 ```
 
-Uses a pre-converted `OpenVINO/whisper-small.en-int8-ov` from HuggingFace (no torch/conversion toolchain), stored under `%LOCALAPPDATA%\oat-notes\models`. If the device rejects the model it falls back to OpenVINO-on-CPU. Benchmarks on a Core Ultra (11 s clip, distil-small.en vs whisper-small.en int8):
+Uses a pre-converted `OpenVINO/whisper-small.en-int8-ov` from HuggingFace (no torch/conversion toolchain), stored under `%LOCALAPPDATA%\oat-notes\models`. If the device rejects the model it falls back to OpenVINO-on-CPU.
+
+The extra also provides the local language model used by transcript cleanup
+and dictated email formatting (`OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov` by
+default, `--cleanup-model` with `--ui` to change it). Without the extra, or with
+`--no-cleanup`, the transcript is saved uncleaned and email formatting is off.
 
 Compiled OpenVINO models are cached under `%LOCALAPPDATA%\oat-notes\openvino-cache`, avoiding a minute-long NPU compilation on later starts. The cache uses about 850 MB on the tested Core Ultra system.
+Benchmarks on a Core Ultra (11 s clip, distil-small.en vs whisper-small.en int8):
 
 | Backend | Load | Speed |
 |---|---|---|
@@ -268,12 +304,37 @@ installer again. Do not delete `%LOCALAPPDATA%\oat-notes\speakers.db`: it holds
 the local speaker directory and embeddings and is preserved across upgrades.
 Installed launches save transcripts under
 `Documents\Oat Notes`; windowed-app logs live under
-`%LOCALAPPDATA%\oat-notes\logs`. Model weights and compiled OpenVINO caches
-remain in `%LOCALAPPDATA%\oat-notes` and survive application upgrades.
+`%LOCALAPPDATA%\oat-notes\logs`. The installed app keeps its OpenVINO model
+weights and compiled caches under `%LOCALAPPDATA%\oat-notes`, and they survive
+application upgrades. Model weights are downloaded on first run, keeping the
+installer smaller.
+
+**Uninstalling** removes the program, its shortcuts and the startup entry. It
+keeps everything the app wrote, because that is data you may want:
+
+- `%LOCALAPPDATA%\oat-notes`: voice profiles (`speakers.db`, embeddings only),
+  settings, logs, the downloaded model weights and the compiled OpenVINO cache,
+  which is several hundred MB or more.
+- `Documents\Oat Notes`: every saved transcript, including any
+  `.partial.txt` or `_recovered.txt` files.
+
+Delete those folders by hand to remove them. Only `speakers.db` holds voice
+data, so delete it on its own to forget the voice profiles and keep the
+transcripts.
+
+**Transcripts sync with OneDrive** if your `Documents` folder is backed up to
+OneDrive, because `Documents\Oat Notes` is inside it. Voice profiles are kept
+outside that folder. If transcripts must stay local, move the folder out of
+OneDrive's reach and point `--out-dir` at it.
 
 The legacy `.\scripts\build_exe.ps1` command remains as an alias for
-`build_app.ps1`. All CLI flags still work. Model weights download to the user
-cache on first run, keeping the installer smaller.
+`build_app.ps1`.
+
+Flags given to `oat-notes.exe`, such as `--port` or `--out-dir`, configure the
+app. Only `--wav` and `--list-devices` run console commands, and the windowed
+build has nowhere to print the device list, so use
+`uv run oat-notes --list-devices` for that. `--seconds`, `--speakers`, `--name`
+and `--no-file` belong to console mode, and the app refuses to start with them.
 
 ## Development
 

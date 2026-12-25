@@ -130,6 +130,7 @@ def start_voice_recording(state: AppState, body: Body) -> dict:
                 speaker_id,
                 state.config,
                 on_progress,
+                device_index=state.device_index,
             )
             recorder.start()
         except Exception as error:

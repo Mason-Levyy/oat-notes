@@ -1,7 +1,8 @@
 """Entry point for the installed app: double-click opens the web UI on the NPU.
 
-All CLI flags still work (``oat-notes.exe --list-devices`` etc.); a bare
-launch is rewritten to ``--ui --backend openvino --ov-device NPU``.
+Unless a flag asks for a console command (``--wav``, ``--list-devices``),
+``--ui --backend openvino --ov-device NPU`` is added to what was typed: a
+windowless process must never start recording with no page to stop it from.
 """
 
 import atexit
@@ -27,25 +28,24 @@ def _configure_windowed_logging() -> None:
         atexit.register(sys.stderr.close)
 
 
-_FROZEN_DEFAULTS = ("--ui", "--backend", "openvino", "--ov-device", "NPU")
-_FLAGS_THAT_DO_NOT_SELECT_A_MODE = frozenset(
-    {"--background", "--no-overlay", "--no-browser"}
-)
-
-
 def default_argv(argv: list[str]) -> list[str]:
-    """A double-click, or the Windows startup shortcut, means 'run the app'.
-    Anything that already picks a mode is left exactly as typed."""
-    if any(
-        argument not in _FLAGS_THAT_DO_NOT_SELECT_A_MODE for argument in argv[1:]
-    ):
+    """Anything but a console command means 'run the app'. An explicit ``--ui``
+    is left exactly as typed, and a default never overrides a given flag."""
+    from .cli import build_parser
+
+    parser = build_parser()
+    parser.set_defaults(out_dir=None)
+    args = parser.parse_args(argv[1:])
+    if args.ui or args.list_devices or args.wav:
         return argv
-    return [
-        *argv,
-        *_FROZEN_DEFAULTS,
-        "--out-dir",
-        str(default_transcript_dir()),
-    ]
+    defaults = ["--ui"]
+    if args.backend is None:
+        defaults += ["--backend", "openvino"]
+    if args.ov_device is None:
+        defaults += ["--ov-device", "NPU"]
+    if args.out_dir is None:
+        defaults += ["--out-dir", str(default_transcript_dir())]
+    return [*argv, *defaults]
 
 
 def run() -> None:

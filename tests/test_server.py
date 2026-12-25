@@ -922,3 +922,117 @@ def test_an_old_failed_load_leaves_the_same_model_chosen_again_working(tmp_path)
 
     assert state.transcriber is working
     assert state.model_status == "ready"
+
+
+def test_concurrent_settings_saves_keep_both_changes(monkeypatch):
+    saved = []
+    state = AppState(Config(), transcriber=None, save_settings=saved.append)
+    real_merged = AppSettings.merged
+    first_merging = threading.Event()
+    second_finished = threading.Event()
+    calls = []
+
+    def merged(self, payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            first_merging.set()
+            second_finished.wait(timeout=0.5)
+        return real_merged(self, payload)
+
+    monkeypatch.setattr(AppSettings, "merged", merged)
+
+    def second_save():
+        settings_api.update_settings(state, {"dictation_tap_ms": 250})
+        second_finished.set()
+
+    first = threading.Thread(
+        target=settings_api.update_settings,
+        args=(state, {"hotkey_modifiers": ["shift", "ctrl"]}),
+    )
+    first.start()
+    first_merging.wait(timeout=2)
+    second = threading.Thread(target=second_save)
+    second.start()
+    first.join(timeout=5)
+    second.join(timeout=5)
+
+    assert state.settings.hotkey_modifiers == ("ctrl", "shift")
+    assert state.settings.dictation_tap_ms == 250
+    assert saved[-1] == state.settings
+
+
+def test_fixed_openvino_model_refuses_a_model_change():
+    state = AppState(Config(backend="openvino"), transcriber=None)
+    with pytest.raises(ApiError, match="fixed OpenVINO model") as raised:
+        settings_api.update_settings(state, {"whisper_model": "medium.en"})
+    assert raised.value.status == 409
+    assert state.settings.whisper_model == "small.en"
+
+
+def test_status_names_the_model_that_is_running():
+    cpu = AppState(Config(), transcriber=None).status()
+    assert cpu["transcription_model"] == "small.en"
+    npu = AppState(Config(backend="openvino"), transcriber=None).status()
+    assert npu["transcription_model"] == "OpenVINO/whisper-small.en-int8-ov on NPU"
+
+
+def test_device_flags_reach_the_meeting_and_the_microphones(monkeypatch):
+    started = []
+
+    class Capturing(FakeSession):
+        def __init__(self, config, options, transcriber, events):
+            super().__init__(guest_has_spoken=False)
+            started.append(options)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(meeting, "Session", Capturing)
+    state = AppState(
+        Config(), transcriber=object(), device_index=5, loopback_index=10, use_loopback=False
+    )
+
+    meeting.start_session(state, {"loopback": True})
+
+    options = started[0]
+    assert (options.device_index, options.loopback_index, options.use_loopback) == (5, 10, False)
+    assert dictation_options(state.settings, state.device_index).device_index == 5
+
+
+def test_cleanup_without_the_openvino_extra_is_unavailable_not_failed(monkeypatch):
+    import sys
+
+    from oat_notes import llm
+    from oat_notes.webapp import bootstrap
+
+    monkeypatch.setitem(sys.modules, "openvino_genai", None)
+    monkeypatch.setattr(llm, "model_is_cached", lambda config: True)
+    state = AppState(Config(), transcriber=None)
+
+    bootstrap._load_cleaner(state, Config())
+
+    assert state.cleanup_status == "unavailable"
+
+
+def test_the_reported_model_names_the_device_it_fell_back_to():
+    state = AppState(Config(backend="openvino"), transcriber=SimpleNamespace(device="CPU"))
+
+    assert state.status()["transcription_model"].endswith(" on CPU")
+
+
+def test_without_the_openvino_extra_no_download_is_announced(monkeypatch):
+    import sys
+
+    from oat_notes import llm
+    from oat_notes.webapp import bootstrap
+
+    monkeypatch.setitem(sys.modules, "openvino_genai", None)
+    monkeypatch.setattr(llm, "model_is_cached", lambda config: False)
+    state = AppState(Config(), transcriber=None)
+    announced = []
+    monkeypatch.setattr(state, "cleaner_downloading", lambda: announced.append(True))
+
+    bootstrap._load_cleaner(state, Config())
+
+    assert announced == []
+    assert state.cleanup_status == "unavailable"
