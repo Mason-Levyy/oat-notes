@@ -197,6 +197,8 @@ def test_source_specific_and_cross_source_thresholds(tmp_path):
     untrained = store.create_speaker("Untrained")
     vector_62 = np.array([0.62, math.sqrt(1.0 - 0.62**2)], dtype=np.float32)
     store.add_sample(same_source.speaker_id, vector_62, Channel.MIC, 5.0, 1.0)
+    rival = store.create_speaker("Rival")
+    store.add_sample(rival.speaker_id, np.array([0.0, -1.0]), Channel.MIC, 5.0, 1.0)
 
     mic = SpeakerResolver(
         [
@@ -212,7 +214,7 @@ def test_source_specific_and_cross_source_thresholds(tmp_path):
     cross_source = SpeakerResolver(
         [
             Speaker("Same source", speaker_id=same_source.speaker_id),
-            Speaker("Untrained", speaker_id=untrained.speaker_id),
+            Speaker("Rival", speaker_id=rival.speaker_id),
         ],
         store,
         FakeEngine([1.0, 0.0]),

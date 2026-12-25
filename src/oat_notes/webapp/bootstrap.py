@@ -116,8 +116,8 @@ def _load_cleaner(state: AppState, config: Config) -> None:
 
 def initialize_models(state: AppState, config: Config) -> None:
     """Load every local inference engine off the UI thread."""
-    load_transcriber(state, config)
     _load_speaker_model(state)
+    load_transcriber(state, config)
     _load_cleaner(state, config)
 
 

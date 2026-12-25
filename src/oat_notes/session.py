@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -127,6 +128,8 @@ class Session:
         self.guest_indices: list[int] = []
         self._guests_created = 0
         self._unknown_turns: dict[int, UnknownTurn] = {}
+        self._named_turns: dict[int, UnknownTurn] = {}
+        self._turns_lock = threading.RLock()
         self.hotkey_bank = 0
 
         self._pa = pyaudio.PyAudio()
@@ -185,6 +188,7 @@ class Session:
                 options.embedding_engine,
                 config.sample_rate,
                 tracking_engine=options.tracking_embedding_engine,
+                channels=self.channels,
             )
             if options.speaker_store is not None
             else None
@@ -222,6 +226,7 @@ class Session:
             speaker_tracking_sink=self._handle_tracking_attribution,
             profile_learning_sink=self._handle_profile_learning,
             hints=self._hints,
+            manual_release_sink=self._release_manual_override,
         )
 
         try:
@@ -290,13 +295,17 @@ class Session:
             self._attributor.log_for(channel).record(timestamp, index)
             self.active[channel] = index
             if self._speaker_resolver is not None:
-                self._manual_override_pending[channel] = True
-                self._pipeline.manual_override(channel, index)
+                self._manual_override_pending[channel] = (
+                    self._pipeline.manual_override(channel, index, timestamp)
+                )
             else:
                 self._pipeline.split_channel(channel)
         if self._speaker_resolver is not None:
             self._pipeline.begin_profile_learning(index, timestamp)
         self._events.on_speaker(index)
+
+    def _release_manual_override(self, channel: Channel) -> None:
+        self._manual_override_pending[channel] = False
 
     def switch_hotkey(self, offset: int) -> None:
         slot = self.hotkey_bank * HOTKEYS_PER_BANK + offset
@@ -359,6 +368,7 @@ class Session:
             return "speaker has already spoken"
         self.roster[index] = replace(speaker, active=False)
         self._forget_selection(index)
+        self._pipeline.forget_speaker(index)
         return None
 
     def _learning_guard(self, index: int) -> str | None:
@@ -387,6 +397,9 @@ class Session:
         voice samples collected while they were anonymous into that profile,
         and drops them from the backfill queue.
 
+        A Guest named as someone already on the roster is that person: the two
+        entries are merged rather than listed twice.
+
         Renames past lines and, for someone already enrolled, keeps the saved
         library profile name in sync. Returns an error message, or ``None`` on
         success.
@@ -402,6 +415,12 @@ class Session:
             return None
 
         is_guest = index in self.guest_indices
+        if is_guest:
+            others = list(self.roster)
+            others[index] = replace(speaker, active=False)
+            twin = index_for(others, name, speaker_id)
+            if twin is not None:
+                return self._merge_guest(index, twin)
         linked_id = speaker_id or speaker.speaker_id
         if linked_id is None and is_guest:
             try:
@@ -423,6 +442,41 @@ class Session:
             self._flush_guest_samples(index, linked_id)
             self.guest_indices.remove(index)
             self._rescore_unknown_turns(index)
+        return None
+
+    def _merge_guest(self, guest: int, member: int) -> str | None:
+        """Fold a Guest into the roster entry they turned out to be."""
+        if member in self.guest_indices:
+            return "that name is already on the roster"
+        blocked = self._learning_guard(guest)
+        if blocked:
+            return blocked
+        person = self.roster[member]
+        if person.speaker_id is None:
+            try:
+                person = replace(person, speaker_id=self._identity_for(person.name))
+            except (KeyError, ValueError) as error:
+                return str(error).strip("'")
+            self.roster[member] = person
+        old = self.roster[guest].name
+        self.roster[guest] = replace(
+            self.roster[guest],
+            name=person.name,
+            speaker_id=person.speaker_id,
+            active=False,
+        )
+        self._attributor.rename(guest, person.name)
+        self.log.rename({old: person.name})
+        for channel, active_index in list(self.active.items()):
+            if active_index == guest:
+                self.active[channel] = member
+        if self.current_speaker == guest:
+            self.current_speaker = member
+        self._pipeline.retarget_speaker(guest, member)
+        self.guest_indices.remove(guest)
+        if person.speaker_id is not None:
+            self._flush_guest_samples(guest, person.speaker_id)
+            self._rescore_unknown_turns(member)
         return None
 
     def _flush_guest_samples(self, index: int, speaker_id: str) -> None:
@@ -586,7 +640,11 @@ class Session:
         embedding: np.ndarray | None = None,
     ) -> None:
         pending_manual = self._manual_override_pending.get(segment.channel, False)
-        if segment.attribution == "manual" and segment.speaker_index is not None:
+        if (
+            segment.attribution == "manual"
+            and segment.speaker_index is not None
+            and (not pending_manual or segment.speaker_index == self.active[segment.channel])
+        ):
             self.active[segment.channel] = segment.speaker_index
             self.current_speaker = segment.speaker_index
             self._current_speaker_channel = segment.channel
@@ -622,8 +680,6 @@ class Session:
                 segment.attribution or "manual",
                 segment.confidence,
             )
-        if segment.attribution == "manual":
-            self._manual_override_pending[segment.channel] = False
         text = apply_vocabulary(segment.text, self._vocabulary)
         if text != segment.text:
             text = text.strip()
@@ -633,10 +689,13 @@ class Session:
         if not segment.text:
             return
         line_id = self.log.add(segment)
-        if embedding is not None and segment.attribution == "unknown":
-            self._remember_unknown(
-                line_id, segment.channel, embedding, segment.end - segment.start
+        if embedding is not None and segment.attribution != "manual":
+            keep = (
+                self._remember_unknown
+                if segment.attribution == "unknown"
+                else self._remember_named
             )
+            keep(line_id, segment.channel, embedding, segment.end - segment.start)
         if segment.speaker:
             label = segment.speaker
         elif self._label_channels:
@@ -681,18 +740,33 @@ class Session:
         embedding: np.ndarray,
         speech_seconds: float,
     ) -> None:
-        remember(self._unknown_turns, line_id, channel, embedding, speech_seconds)
+        with self._turns_lock:
+            remember(self._unknown_turns, line_id, channel, embedding, speech_seconds)
+
+    def _remember_named(
+        self,
+        line_id: int,
+        channel: Channel,
+        embedding: np.ndarray,
+        speech_seconds: float,
+    ) -> None:
+        with self._turns_lock:
+            remember(self._named_turns, line_id, channel, embedding, speech_seconds)
 
     def _rescore_unknown_turns(self, index: int) -> None:
         """Name the earlier Unknown lines this person's new profile explains.
         Nothing here ever overwrites a line that already has a name."""
+        with self._turns_lock:
+            self._rescore_locked(index)
+
+    def _rescore_locked(self, index: int) -> None:
         if not self._unknown_turns or self._speaker_resolver is None:
             return
         if not 0 <= index < len(self.roster):
             return
         speaker = self.roster[index]
         store = self._options.speaker_store
-        if not speaker.speaker_id or store is None:
+        if not speaker.active or not speaker.speaker_id or store is None:
             return
         rivals = [
             other.speaker_id
@@ -702,7 +776,7 @@ class Session:
         for line_id, turn in list(self._unknown_turns.items()):
             score = backfill_score(turn, store, speaker.speaker_id, rivals)
             if score is not None and self.log.relabel(line_id, speaker.name):
-                del self._unknown_turns[line_id]
+                self._named_turns[line_id] = self._unknown_turns.pop(line_id)
                 self._events.on_line_relabelled(line_id, speaker.name, index, score)
 
     def assign_line(self, line_id: int, index: int | None) -> str | None:
@@ -711,7 +785,12 @@ class Session:
 
         The correction is also a lesson: the turn's voice goes into that
         person's profile, and any other Unknown line it now explains is named
-        too — the point of fixing one line is not having to fix the next."""
+        too — the point of fixing one line is not having to fix the next.
+        Moving the line again takes that lesson back first."""
+        with self._turns_lock:
+            return self._assign_locked(line_id, index)
+
+    def _assign_locked(self, line_id: int, index: int | None) -> str | None:
         if index is None:
             name = "Unknown"
         else:
@@ -721,10 +800,28 @@ class Session:
             name = self.roster[index].name
         if not self.log.relabel(line_id, name):
             return "line not found"
-        turn = self._unknown_turns.pop(line_id, None)
-        if index is not None and turn is not None:
-            self._learn_from_turn(index, turn)
+        turn = self._unknown_turns.pop(line_id, None) or self._named_turns.pop(
+            line_id, None
+        )
+        if turn is None:
+            return None
+        speaker_id = None if index is None else self.roster[index].speaker_id
+        learn = index is not None
+        if turn.sample_id is not None:
+            if speaker_id == turn.sample_owner:
+                learn = False
+            else:
+                self._forget_sample(turn.sample_id)
+                turn = replace(turn, sample_id=None, sample_owner=None)
+        self._named_turns[line_id] = turn
+        if learn:
+            self._learn_from_turn(line_id, index, turn)
         return None
+
+    def _forget_sample(self, sample_id: int) -> None:
+        store = self._options.speaker_store
+        if store is not None:
+            store.delete_sample(sample_id)
 
     def assign_line_to_name(
         self, line_id: int, name: str, speaker_id: str | None = None
@@ -745,7 +842,7 @@ class Session:
                 return None, str(error).strip("'")
         return index, self.assign_line(line_id, index)
 
-    def _learn_from_turn(self, index: int, turn: UnknownTurn) -> None:
+    def _learn_from_turn(self, line_id: int, index: int, turn: UnknownTurn) -> None:
         speaker = self.roster[index]
         store = self._options.speaker_store
         if not speaker.speaker_id or store is None:
@@ -753,7 +850,7 @@ class Session:
         if turn.speech_seconds < MIN_SAMPLE_SPEECH_SECONDS:
             return
         try:
-            store.add_sample(
+            sample_id = store.add_sample_row(
                 speaker.speaker_id,
                 turn.embedding,
                 turn.channel,
@@ -763,6 +860,9 @@ class Session:
         except (KeyError, ValueError) as error:
             log.warning("assigned turn not kept as a sample: %s", str(error).strip("'"))
             return
+        self._named_turns[line_id] = replace(
+            turn, sample_id=sample_id, sample_owner=speaker.speaker_id
+        )
         self._rescore_unknown_turns(index)
 
     def _handle_profile_learning(self, update: ProfileLearningUpdate) -> None:

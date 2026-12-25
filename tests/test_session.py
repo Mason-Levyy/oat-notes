@@ -1,4 +1,5 @@
 import math
+import threading
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -27,6 +28,11 @@ def bare_session():
     session._cleanup = None
     session._vocabulary = ()
     session._unknown_turns = {}
+    session._named_turns = {}
+    session._turns_lock = threading.RLock()
+    session._pipeline = SimpleNamespace(
+        forget_speaker=lambda index: None, retarget_speaker=lambda old, new: None
+    )
     session._options = SimpleNamespace(speaker_store=None)
     session._events = SimpleNamespace(on_hotkey_bank=lambda bank: None)
     return session
@@ -320,7 +326,6 @@ def test_delayed_old_attribution_cannot_override_manual_selection():
     session._handle_segment(selected_turn, 0.1)
     assert attributed[-1][:3] == (1, Channel.MIC, "manual")
     assert session.current_speaker == 1
-    assert session._manual_override_pending[Channel.MIC] is False
 
 
 def test_rolling_attribution_updates_active_but_defers_to_manual_selection():
@@ -651,11 +656,12 @@ class LearningStore(VectorStore):
         self.speakers = list(speakers)
         self.created = []
 
-    def add_sample(self, speaker_id, embedding, source, speech_seconds, quality):
+    def add_sample_row(self, speaker_id, embedding, source, speech_seconds, quality):
         if speech_seconds < 1.0:
             raise ValueError("voice samples require at least one second of speech")
         self.samples.append((speaker_id, source, speech_seconds, quality))
         self.vectors[speaker_id] = np.array(embedding, dtype=np.float32)
+        return len(self.samples)
 
     def find_by_name(self, name):
         return next(

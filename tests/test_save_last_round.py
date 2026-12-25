@@ -75,6 +75,9 @@ class SlowTracker:
     def wants_embedding(self, chunk):
         return threading.current_thread().name == "speaker-tracker"
 
+    def wants_tracking(self, chunk):
+        return True
+
     def embed_for_tracking(self, chunk):
         return None
 
@@ -221,7 +224,7 @@ def segment(**kwargs):
     "attribution, index, turn_end",
     [("manual", 0, False), ("unknown", None, True), ("auto", 0, True)],
 )
-def test_a_speaker_display_error_loses_neither_the_line_nor_the_override(
+def test_a_speaker_display_error_does_not_lose_the_line(
     attribution, index, turn_end
 ):
     def broken(*args):
@@ -233,7 +236,7 @@ def test_a_speaker_display_error_loses_neither_the_line_nor_the_override(
     session.active = {Channel.MIC: None}
     session.current_speaker = session._current_speaker_channel = None
     session._label_channels = False
-    session._manual_override_pending = {Channel.MIC: attribution == "manual"}
+    session._manual_override_pending = {Channel.MIC: False}
     session._events = SimpleNamespace(
         on_attribution=broken, on_segment=lambda *args: shown.append(args)
     )
@@ -244,7 +247,6 @@ def test_a_speaker_display_error_loses_neither_the_line_nor_the_override(
 
     assert len(shown) == 1
     assert not session.log.is_empty
-    assert session._manual_override_pending[Channel.MIC] is False
 
 
 class FakeHost:

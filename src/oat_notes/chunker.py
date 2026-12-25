@@ -24,6 +24,7 @@ from .types import AudioChunk, Channel
 
 GAP_SECONDS = 0.5
 MAX_DIP_WINDOWS = 3
+SPEAKING_PAUSE_SECONDS = 0.1
 
 
 class Vad(Protocol):
@@ -96,6 +97,27 @@ class VadChunker:
         self._pre_roll.clear()
         self._stream_end = None
         return chunk
+
+    @property
+    def speech_start(self) -> float | None:
+        """When the in-flight chunk began, or None during silence."""
+        return self._chunk_start if self._in_speech else None
+
+    @property
+    def speaking(self) -> bool:
+        """Whether voice was heard just now, not merely a turn still open."""
+        return self._in_speech and self._silence_run < SPEAKING_PAUSE_SECONDS
+
+    @property
+    def turn(self) -> int | None:
+        """The id of the turn being spoken, or None during silence."""
+        return self._turn_id if self._in_speech else None
+
+    @property
+    def voiced_since(self) -> float | None:
+        """When speech was first heard in the in-flight chunk, or None."""
+        span = self._voiced_span(self._voiced) if self._in_speech else None
+        return None if span is None else span[0]
 
     def flush(self) -> AudioChunk | None:
         """Finalize any in-progress chunk at end of session."""

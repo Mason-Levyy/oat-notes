@@ -14,6 +14,7 @@ from .capture import AudioCapture
 from .chunker import Vad, VadChunker
 from .clock import SessionClock
 from .config import Config
+from .log import error_kind
 from .speaker_id import (
     MAX_CLIPPED_RATIO,
     MIN_ENROLLMENT_SECONDS,
@@ -69,6 +70,8 @@ class VoiceEnrollmentRecorder:
         self._captured_seconds = 0.0
         self._latest_profile: SpeakerProfile | None = None
         self._done = threading.Event()
+        self._failure: str | None = None
+        self.speaker_id = speaker_id
 
         self.frame_queue: queue.Queue = queue.Queue(maxsize=512)
         self._chunker = VadChunker(vad_factory(), config, Channel.MIC)
@@ -81,17 +84,21 @@ class VoiceEnrollmentRecorder:
     def start(self) -> None:
         import pyaudiowpatch as pyaudio
 
-        self._pa = pyaudio.PyAudio()
-        self._capture = AudioCapture(
-            self._pa,
-            self._device_index,
-            Channel.MIC,
-            SessionClock(),
-            self._config,
-            self.frame_queue,
-        )
-        self._capture.start()
-        self._thread.start()
+        try:
+            self._pa = pyaudio.PyAudio()
+            self._capture = AudioCapture(
+                self._pa,
+                self._device_index,
+                Channel.MIC,
+                SessionClock(),
+                self._config,
+                self.frame_queue,
+            )
+            self._capture.start()
+            self._thread.start()
+        except Exception:
+            self._release_microphone()
+            raise
 
     def stop(self) -> None:
         """Safe to call any time, including after natural completion —
@@ -102,6 +109,15 @@ class VoiceEnrollmentRecorder:
             log.warning("voice enrollment stop request dropped: frame queue is full")
 
     def _run(self) -> None:
+        try:
+            self._record()
+        except Exception as error:
+            log.error("voice enrollment failed: %s", error_kind(error))
+            self._failure = error_kind(error)
+        finally:
+            self._teardown()
+
+    def _record(self) -> None:
         self._on_progress(
             EnrollmentProgress(phase="listening", target_seconds=self._target_seconds)
         )
@@ -119,10 +135,10 @@ class VoiceEnrollmentRecorder:
             final_chunk = self._chunker.flush()
             if final_chunk is not None:
                 self._handle_chunk(final_chunk)
-        self._teardown()
 
     def _handle_chunk(self, chunk: AudioChunk) -> bool:
-        """Embeds and stores an accepted chunk; returns True at target."""
+        """Embeds and stores an accepted chunk; returns True when recording
+        is over: at target, or after a failure."""
         seconds = chunk_speech_seconds(chunk)
         quality = chunk_quality(chunk)
         if seconds < MIN_ENROLLMENT_SECONDS or quality < 1.0 - MAX_CLIPPED_RATIO:
@@ -141,10 +157,9 @@ class VoiceEnrollmentRecorder:
                 self._speaker_id, embedding, Channel.MIC, seconds, quality
             )
         except Exception as error:
-            self._on_progress(
-                EnrollmentProgress(phase="error", reason=type(error).__name__)
-            )
-            return False
+            log.error("voice enrollment failed: %s", error_kind(error))
+            self._failure = error_kind(error)
+            return True
         self._captured_seconds += seconds
         self._on_progress(
             EnrollmentProgress(
@@ -155,15 +170,25 @@ class VoiceEnrollmentRecorder:
         )
         return self._captured_seconds >= self._target_seconds
 
+    def _release_microphone(self) -> None:
+        try:
+            if self._capture is not None:
+                self._capture.stop()
+        finally:
+            if self._pa is not None:
+                self._pa.terminate()
+
     def _teardown(self) -> None:
         if self._done.is_set():
             return
         self._done.set()
-        if self._capture is not None:
-            self._capture.stop()
-        if self._pa is not None:
-            self._pa.terminate()
-        if self._captured_seconds > 0:
+        try:
+            self._release_microphone()
+        except Exception as error:
+            log.error("closing the enrollment microphone failed: %s", error_kind(error))
+        if self._failure is not None:
+            self._on_progress(EnrollmentProgress(phase="error", reason=self._failure))
+        elif self._captured_seconds > 0:
             self._on_progress(
                 EnrollmentProgress(
                     phase="done",
